@@ -1,30 +1,38 @@
 //! CustomItems - plugin Pumpkin façon "CraftEngine" (MVP)
 //!
-//! - Lit une config (items custom + resource pack)
-//! - Envoie le resource pack aux joueurs à la connexion
-//! - Commande `/custom give <joueur> <item>`, `/custom list`, `/custom pack`, `/custom reload`
+//! - Items customs : config + resource pack + `/custom give`
+//! - Blocs customs : note_block avec etat dedie (note + instrument), rendu par le resource pack
+//! - Interface : `/custom` ouvre un coffre listant tous les items/blocs customs (clic = recevoir)
 
 #![cfg(target_family = "wasm")]
 
-use std::sync::{LazyLock, RwLock};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, RwLock};
 
 use pumpkin_plugin_api::{
-    Context, EventPriority, ItemStack, ItemStackExt, Plugin, PluginMetadata, Result, Server,
-    TextComponent,
-    events::{EventHandler, EventRef, PlayerJoinEvent},
+    Context, EventPriority, ItemStack, ItemStackExt, Plugin, PluginMetadata, Result, Screen,
+    Server, TextComponent,
+    commands::{CommandHandler, CommandSuggestionHandler},
+    events::{
+        BlockBreakEvent, BlockPlaceEvent, BlockRedstoneEvent, EventHandler, EventRef,
+        InventoryClickEvent, InventoryCloseEvent, PlayerInteractEvent, PlayerJoinEvent,
+    },
     host::{
         command::{
-            Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender, ConsumedArgs,
-            StringType,
+            Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender,
+            CommandSuggestion, CommandSuggestions, ConsumedArgs, StringType, SuggestionRequest,
         },
+        event::InteractAction,
+        gui::Gui,
         permission::{Permission, PermissionDefault, PermissionLevel},
         player::{JavaResourcePack, Player},
         uuid::Uuid,
+        world::{BlockFlags, resolve_block_state},
     },
     register_plugin,
 };
 
-/// Config par défaut embarquée dans le wasm (sert de secours si le dossier de données n'est pas lisible).
+/// Config par défaut embarquée dans le wasm.
 const DEFAULT_CONFIG: &str = include_str!("../customitems.toml");
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -69,12 +77,35 @@ fn default_count() -> u8 {
     1
 }
 
+#[derive(Clone, Debug, serde::Deserialize)]
+struct BlockConfig {
+    id: String,
+    #[serde(default = "default_block_base")]
+    base: String,
+    name: String,
+    #[serde(default)]
+    lore: Vec<String>,
+    #[serde(default = "default_instrument")]
+    instrument: String,
+    note: u8,
+}
+
+fn default_block_base() -> String {
+    "minecraft:note_block".to_string()
+}
+
+fn default_instrument() -> String {
+    "harp".to_string()
+}
+
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 struct Config {
     #[serde(default)]
     pack: PackConfig,
     #[serde(default)]
     items: Vec<ItemConfig>,
+    #[serde(default)]
+    blocks: Vec<BlockConfig>,
 }
 
 impl Config {
@@ -88,17 +119,72 @@ impl Config {
 
 static CONFIG: LazyLock<RwLock<Config>> = LazyLock::new(|| RwLock::new(Config::parse(DEFAULT_CONFIG)));
 
+/// Bloc custom résolu : son état de note_block (state id) et ses infos.
+#[derive(Clone, Debug)]
+struct ResolvedBlock {
+    id: String,
+    base: String,
+    name: String,
+    lore: Vec<String>,
+    state_id: u16,
+}
+
+static BLOCKS: LazyLock<RwLock<Vec<ResolvedBlock>>> = LazyLock::new(|| RwLock::new(Vec::new()));
+
 const PACK_UUID: Uuid = Uuid {
-    high: 0x4365_7374_6f6d_4974, // "CestIt..."
+    high: 0x4365_7374_6f6d_4974,
     low: 0x656d_7342_6167_0001,
 };
 
-fn load_config() -> Config {
-    Config::parse(DEFAULT_CONFIG)
-}
-
 fn current_config() -> Config {
     CONFIG.read().map(|c| c.clone()).unwrap_or_default()
+}
+
+fn current_blocks() -> Vec<ResolvedBlock> {
+    BLOCKS.read().map(|b| b.clone()).unwrap_or_default()
+}
+
+fn resolve_blocks(cfg: &Config) -> Vec<ResolvedBlock> {
+    let mut out = Vec::new();
+    for (index, block) in cfg.blocks.iter().enumerate() {
+        let props = vec![
+            ("instrument".to_string(), block.instrument.clone()),
+            ("note".to_string(), block.note.to_string()),
+            ("powered".to_string(), "false".to_string()),
+        ];
+        match resolve_block_state("minecraft:note_block", &props) {
+            Some(state_id) => {
+                tracing::info!(
+                    "CustomItems: bloc {} -> note_block[instrument={},note={}] state={}",
+                    block.id,
+                    block.instrument,
+                    block.note,
+                    state_id
+                );
+                out.push(ResolvedBlock {
+                    id: block.id.clone(),
+                    base: block.base.clone(),
+                    name: block.name.clone(),
+                    lore: block.lore.clone(),
+                    state_id,
+                });
+            }
+            None => {
+                tracing::warn!(
+                    "CustomItems: etat note_block introuvable pour {} (instrument={}, note={}, index={})",
+                    block.id,
+                    block.instrument,
+                    block.note,
+                    index
+                );
+            }
+        }
+    }
+    out
+}
+
+fn base64_note_ok(config: &Config) -> bool {
+    config.blocks.len() <= 15
 }
 
 async fn send_pack(player: &Player) {
@@ -131,27 +217,65 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
     }
 }
 
-async fn build_item(item: &ItemConfig) -> ItemStack {
-    let stack = ItemStack::of(item.base.as_str(), item.amount.max(1));
+async fn build_item_stack(
+    base: &str,
+    id: &str,
+    name: &str,
+    lore: &[String],
+    amount: u8,
+) -> ItemStack {
+    let stack = ItemStack::of(base, amount.max(1));
     stack
-        .set_item_model(Some(format!("custom:{}", item.id)))
+        .set_item_model(Some(format!("custom:{id}")))
         .await;
     stack
         .set_custom_name(Some(TextComponent::from_legacy_string(&format!(
-            "§f{}",
-            item.name
+            "§f{name}"
         ))))
         .await;
-    if !item.lore.is_empty() {
-        let lore = item
-            .lore
+    if !lore.is_empty() {
+        let lines = lore
             .iter()
             .map(|line| TextComponent::from_legacy_string(&format!("§7{line}")))
             .collect();
-        stack.set_lore(lore).await;
+        stack.set_lore(lines).await;
     }
     stack
 }
+
+/// Construit l'ItemStack d'un item ou d'un bloc custom par son id.
+async fn build_by_id(id: &str) -> Option<ItemStack> {
+    let cfg = current_config();
+    if let Some(item) = cfg.items.iter().find(|i| i.id.eq_ignore_ascii_case(id)) {
+        return Some(
+            build_item_stack(&item.base, &item.id, &item.name, &item.lore, item.amount).await,
+        );
+    }
+    if let Some(block) = cfg.blocks.iter().find(|b| b.id.eq_ignore_ascii_case(id)) {
+        return Some(build_item_stack(&block.base, &block.id, &block.name, &block.lore, 1).await);
+    }
+    None
+}
+
+fn all_ids() -> Vec<String> {
+    let cfg = current_config();
+    let mut ids: Vec<String> = cfg.items.iter().map(|i| i.id.clone()).collect();
+    ids.extend(cfg.blocks.iter().map(|b| b.id.clone()));
+    ids
+}
+
+fn block_for_state(state_id: u16) -> Option<ResolvedBlock> {
+    current_blocks().into_iter().find(|b| b.state_id == state_id)
+}
+
+fn block_for_item_model(model: &str) -> Option<ResolvedBlock> {
+    let id = model.strip_prefix("custom:")?;
+    current_blocks()
+        .into_iter()
+        .find(|b| b.id.eq_ignore_ascii_case(id))
+}
+
+// ---------------------------------------------------------------- commandes
 
 fn arg_text(value: &Arg) -> Option<String> {
     match value {
@@ -165,9 +289,8 @@ async fn give_to_players(
     players: Vec<Player>,
     item_id: &str,
 ) -> std::result::Result<i32, CommandError> {
-    let cfg = current_config();
-    let Some(item) = cfg.items.iter().find(|i| i.id.eq_ignore_ascii_case(item_id)) else {
-        let ids: Vec<String> = cfg.items.iter().map(|i| i.id.clone()).collect();
+    let Some(template) = build_by_id(item_id).await else {
+        let ids = all_ids();
         return Err(CommandError::CommandFailed(TextComponent::from_legacy_string(
             &format!(
                 "§cItem inconnu: {item_id}. Items: {}. Pour un autre joueur: /custom giveplayer <joueur> <item>",
@@ -175,9 +298,11 @@ async fn give_to_players(
             ),
         )));
     };
-    let stack = build_item(item).await;
     for player in players {
-        let leftover = player.get_inventory().give_item(stack.clone().await, true).await;
+        let leftover = player
+            .get_inventory()
+            .give_item(template.clone().await, true)
+            .await;
         if leftover.is_some() {
             sender.send_system_message(TextComponent::from_legacy_string(&format!(
                 "§eInventaire plein pour {}",
@@ -186,7 +311,7 @@ async fn give_to_players(
         } else {
             sender.send_system_message(TextComponent::from_legacy_string(&format!(
                 "§aDonne {} a {}",
-                item.id,
+                item_id,
                 player.get_name()
             )));
         }
@@ -194,10 +319,61 @@ async fn give_to_players(
     Ok(1)
 }
 
-/// `/custom give <item>` : se donne l'item a soi-meme
+/// `/custom` : ouvre l'interface listant tous les items et blocs customs.
+struct OpenMenu;
+
+impl CommandHandler for OpenMenu {
+    async fn handle(
+        &self,
+        sender: CommandSender,
+        _server: Server,
+        _args: ConsumedArgs,
+    ) -> std::result::Result<i32, CommandError> {
+        let Some(player) = sender.as_player() else {
+            return Err(CommandError::CommandFailed(TextComponent::text(
+                "Console: utilise /custom list ou /custom giveplayer <joueur> <item>",
+            )));
+        };
+        open_menu(&player).await;
+        Ok(1)
+    }
+}
+
+static MENUS: LazyLock<Mutex<HashMap<(u64, u64), Vec<String>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn player_key(player: &Player) -> (u64, u64) {
+    let id = player.get_id();
+    (id.high, id.low)
+}
+
+async fn open_menu(player: &Player) {
+    let ids = all_ids();
+    if ids.is_empty() {
+        player
+            .send_system_message(TextComponent::text("Aucun item custom configure."), false);
+        return;
+    }
+    let gui = Gui::new(Screen::Generic9x6, TextComponent::text("Items custom"));
+    gui.set_allow_grab_items(false).await;
+    gui.set_allow_put_items(false).await;
+    for (slot, id) in ids.iter().enumerate().take(54) {
+        if let Some(stack) = build_by_id(id).await {
+            gui.set_item(slot as u32, stack).await;
+        }
+    }
+    MENUS
+        .lock()
+        .unwrap()
+        .insert(player_key(player), ids.into_iter().take(54).collect());
+    player.open_gui(gui).await;
+    tracing::info!("Menu custom ouvert pour {}", player.get_name());
+}
+
+/// `/custom give <item>` : se donne l'item a soi-meme.
 struct GiveSelf;
 
-impl pumpkin_plugin_api::commands::CommandHandler for GiveSelf {
+impl CommandHandler for GiveSelf {
     async fn handle(
         &self,
         sender: CommandSender,
@@ -214,10 +390,10 @@ impl pumpkin_plugin_api::commands::CommandHandler for GiveSelf {
     }
 }
 
-/// `/custom giveplayer <joueur> <item>` : donne l'item a un joueur (op/console)
+/// `/custom giveplayer <joueur> <item>` : donne l'item a un joueur (op/console).
 struct GivePlayer;
 
-impl pumpkin_plugin_api::commands::CommandHandler for GivePlayer {
+impl CommandHandler for GivePlayer {
     async fn handle(
         &self,
         sender: CommandSender,
@@ -237,39 +413,10 @@ impl pumpkin_plugin_api::commands::CommandHandler for GivePlayer {
     }
 }
 
-/// Complete les ids d'items dans les commandes
-struct ItemSuggest;
-
-impl pumpkin_plugin_api::commands::CommandSuggestionHandler for ItemSuggest {
-    async fn suggest(
-        &self,
-        _sender: CommandSender,
-        _server: Server,
-        request: pumpkin_plugin_api::command::SuggestionRequest,
-    ) -> pumpkin_plugin_api::command::CommandSuggestions {
-        let prefix = request.remaining.to_lowercase();
-        let cfg = current_config();
-        let values = cfg
-            .items
-            .iter()
-            .filter(|i| i.id.to_lowercase().starts_with(&prefix))
-            .map(|i| pumpkin_plugin_api::command::CommandSuggestion {
-                value: i.id.clone(),
-                tooltip: Some(TextComponent::text(&i.name)),
-            })
-            .collect();
-        pumpkin_plugin_api::command::CommandSuggestions {
-            start: request.start,
-            length: request.remaining.len() as u32,
-            values,
-        }
-    }
-}
-
 /// `/custom list`
 struct List;
 
-impl pumpkin_plugin_api::commands::CommandHandler for List {
+impl CommandHandler for List {
     async fn handle(
         &self,
         sender: CommandSender,
@@ -277,23 +424,25 @@ impl pumpkin_plugin_api::commands::CommandHandler for List {
         _args: ConsumedArgs,
     ) -> std::result::Result<i32, CommandError> {
         let cfg = current_config();
-        if cfg.items.is_empty() {
-            sender.send_system_message(TextComponent::text("Aucun item custom configure."));
-            return Ok(0);
-        }
         let mut text = String::from("§6Items custom:");
         for item in &cfg.items {
             text.push_str(&format!("\n§e- §f{} §7({})", item.id, item.name));
         }
+        if !cfg.blocks.is_empty() {
+            text.push_str("\n§6Blocs custom:");
+            for block in &cfg.blocks {
+                text.push_str(&format!("\n§e- §f{} §7({})", block.id, block.name));
+            }
+        }
         sender.send_system_message(TextComponent::from_legacy_string(&text));
-        Ok(cfg.items.len() as i32)
+        Ok((cfg.items.len() + cfg.blocks.len()) as i32)
     }
 }
 
-/// `/custom pack` : renvoie le pack à l'expediteur
+/// `/custom pack` : renvoie le pack à l'expediteur.
 struct PackCmd;
 
-impl pumpkin_plugin_api::commands::CommandHandler for PackCmd {
+impl CommandHandler for PackCmd {
     async fn handle(
         &self,
         sender: CommandSender,
@@ -310,6 +459,185 @@ impl pumpkin_plugin_api::commands::CommandHandler for PackCmd {
     }
 }
 
+/// Complete les ids d'items et de blocs dans les commandes.
+struct ItemSuggest;
+
+impl CommandSuggestionHandler for ItemSuggest {
+    async fn suggest(
+        &self,
+        _sender: CommandSender,
+        _server: Server,
+        request: SuggestionRequest,
+    ) -> CommandSuggestions {
+        let prefix = request.remaining.to_lowercase();
+        let cfg = current_config();
+        let mut values: Vec<CommandSuggestion> = cfg
+            .items
+            .iter()
+            .filter(|i| i.id.to_lowercase().starts_with(&prefix))
+            .map(|i| CommandSuggestion {
+                value: i.id.clone(),
+                tooltip: Some(TextComponent::text(&i.name)),
+            })
+            .collect();
+        values.extend(
+            cfg.blocks
+                .iter()
+                .filter(|b| b.id.to_lowercase().starts_with(&prefix))
+                .map(|b| CommandSuggestion {
+                    value: b.id.clone(),
+                    tooltip: Some(TextComponent::text(&b.name)),
+                }),
+        );
+        CommandSuggestions {
+            start: request.start,
+            length: request.remaining.len() as u32,
+            values,
+        }
+    }
+}
+
+// ------------------------------------------------------------- evenements
+
+/// Clic dans l'interface `/custom` : donne l'item correspondant au slot.
+struct OnInventoryClick;
+
+impl EventHandler<InventoryClickEvent> for OnInventoryClick {
+    async fn handle(&self, _server: Server, event: EventRef<'_, InventoryClickEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        let key = player_key(&ev.player);
+        let entry = {
+            let menus = MENUS.lock().unwrap();
+            let Some(ids) = menus.get(&key) else {
+                return;
+            };
+            if ev.slot < 0 {
+                None
+            } else {
+                ids.get(ev.slot as usize).cloned()
+            }
+        };
+        let _ = event.update(|e| e.cancelled = true);
+        if let Some(id) = entry
+            && let Some(stack) = build_by_id(&id).await
+        {
+            ev.player
+                .get_inventory()
+                .give_item(stack, true)
+                .await;
+        }
+    }
+}
+
+/// Fermeture de l'interface : oublie le menu du joueur.
+struct OnInventoryClose;
+
+impl EventHandler<InventoryCloseEvent> for OnInventoryClose {
+    async fn handle(&self, _server: Server, event: EventRef<'_, InventoryCloseEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        MENUS.lock().unwrap().remove(&player_key(&ev.player));
+    }
+}
+
+/// Pose d'un bloc custom : on annule la pose vanilla et on place l'etat note_block dedie.
+struct OnBlockPlace;
+
+impl EventHandler<BlockPlaceEvent> for OnBlockPlace {
+    async fn handle(&self, _server: Server, event: EventRef<'_, BlockPlaceEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        let player = ev.player;
+        let pos = ev.block_pos;
+        let Some(stack) = player.get_inventory().get_main_hand() else {
+            return;
+        };
+        let Some(model) = stack.get_item_model().await.map(|m| m.to_string()) else {
+            return;
+        };
+        let Some(block) = block_for_item_model(&model) else {
+            return;
+        };
+        let _ = event.update(|e| e.cancelled = true);
+        // Consomme l'item place
+        let inventory = player.get_inventory();
+        let count = stack.get_count().await;
+        if count <= 1 {
+            inventory.set_main_hand(None).await;
+        } else {
+            stack.set_count(count - 1).await;
+            inventory.set_main_hand(Some(stack)).await;
+        }
+        let flags = BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS;
+        player
+            .get_world()
+            .set_block_state(pos, block.state_id, flags)
+            .await;
+        tracing::info!("Bloc custom {} place par {}", block.id, player.get_name());
+    }
+}
+
+/// Casse d'un bloc custom : pas de drop vanilla, on redonne l'item custom.
+struct OnBlockBreak;
+
+impl EventHandler<BlockBreakEvent> for OnBlockBreak {
+    async fn handle(&self, _server: Server, event: EventRef<'_, BlockBreakEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        let state = ev.target_world.get_block_state_id(ev.block_pos);
+        let Some(block) = block_for_state(state) else {
+            return;
+        };
+        let _ = event.update(|e| e.should_drop = false);
+        if let Some(player) = ev.player {
+            if let Some(stack) = build_by_id(&block.id).await {
+                let _ = player.get_inventory().give_item(stack, true).await;
+            }
+            tracing::info!("Bloc custom {} casse par {}", block.id, player.get_name());
+        }
+    }
+}
+
+/// Clic droit sur un bloc custom : on empeche le changement de note du note_block.
+struct OnInteract;
+
+impl EventHandler<PlayerInteractEvent> for OnInteract {
+    async fn handle(&self, _server: Server, event: EventRef<'_, PlayerInteractEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        if !matches!(ev.action, InteractAction::RightClickBlock) {
+            return;
+        }
+        let Some(pos) = ev.clicked_pos else {
+            return;
+        };
+        let state = ev.player.get_world().get_block_state_id(pos);
+        if block_for_state(state).is_some() {
+            let _ = event.update(|e| e.cancelled = true);
+        }
+    }
+}
+
+/// Redstone sur un bloc custom : on annule pour ne pas changer son etat.
+struct OnRedstone;
+
+impl EventHandler<BlockRedstoneEvent> for OnRedstone {
+    async fn handle(&self, _server: Server, event: EventRef<'_, BlockRedstoneEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        if block_for_state(ev.state_id).is_some() {
+            let _ = event.update(|e| e.cancelled = true);
+        }
+    }
+}
+
 struct CustomItems;
 
 impl Plugin for CustomItems {
@@ -320,23 +648,31 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.1.0".into(),
+            version: "0.2.0".into(),
             authors: vec!["Nathmatt22".into()],
-            description: "Items custom facon CraftEngine: config, resource pack, /custom give".into(),
+            description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
             permissions: Vec::new(),
         }
     }
 
     async fn on_load(&self, context: Context) -> Result<()> {
-        let cfg = load_config();
+        let cfg = Config::parse(DEFAULT_CONFIG);
+        let blocks = resolve_blocks(&cfg);
         tracing::info!(
-            "CustomItems charge: {} items, pack url = '{}'",
+            "CustomItems charge: {} items, {} blocs, pack url = '{}'",
             cfg.items.len(),
+            blocks.len(),
             cfg.pack.url
         );
+        if !base64_note_ok(&cfg) {
+            tracing::warn!("CustomItems: plus de 15 blocs custom, seuls les 15 premiers seront utilisables");
+        }
         if let Ok(mut guard) = CONFIG.write() {
             *guard = cfg;
+        }
+        if let Ok(mut guard) = BLOCKS.write() {
+            *guard = blocks;
         }
 
         let permission = Permission {
@@ -361,7 +697,8 @@ impl Plugin for CustomItems {
         );
         let list = CommandNode::literal("list").execute(List);
         let pack = CommandNode::literal("pack").execute(PackCmd);
-        let custom = Command::new(&["custom".to_string()], "Gere les items custom")
+        let custom = Command::new(&["custom".to_string()], "Gere les items et blocs custom")
+            .execute(OpenMenu)
             .then(give)
             .then(giveplayer)
             .then(list)
@@ -371,7 +708,37 @@ impl Plugin for CustomItems {
             .await;
 
         context.register_event_handler::<PlayerJoinEvent, _>(OnJoin, EventPriority::Normal, false);
-        tracing::info!("CustomItems: commande /custom et event join enregistres");
+        context.register_event_handler::<InventoryClickEvent, _>(
+            OnInventoryClick,
+            EventPriority::Normal,
+            true,
+        );
+        context.register_event_handler::<InventoryCloseEvent, _>(
+            OnInventoryClose,
+            EventPriority::Normal,
+            false,
+        );
+        context.register_event_handler::<BlockPlaceEvent, _>(
+            OnBlockPlace,
+            EventPriority::Normal,
+            true,
+        );
+        context.register_event_handler::<BlockBreakEvent, _>(
+            OnBlockBreak,
+            EventPriority::Normal,
+            true,
+        );
+        context.register_event_handler::<PlayerInteractEvent, _>(
+            OnInteract,
+            EventPriority::Normal,
+            true,
+        );
+        context.register_event_handler::<BlockRedstoneEvent, _>(
+            OnRedstone,
+            EventPriority::Normal,
+            true,
+        );
+        tracing::info!("CustomItems: commande /custom et evenements enregistres");
         Ok(())
     }
 }

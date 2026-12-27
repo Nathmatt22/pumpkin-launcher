@@ -6,9 +6,11 @@ Usage:
 
 Produit:
     - pack.mcmeta (format 104.0)
-    - assets/custom/items/<id>.json          (definition d'item 1.21.4+)
-    - assets/custom/models/item/<id>.json    (modele)
-    - assets/custom/textures/item/<id>.png   (texture 16x16 generee)
+    - items customs : assets/custom/items/<id>.json, models/item/<id>.json,
+                      textures/item/<id>.png
+    - blocs customs : assets/custom/items/<id>.json, models/block/<id>.json,
+                      textures/block/<id>.png
+      + assets/minecraft/blockstates/note_block.json (rendu des etats custom)
     - affiche le SHA1 du zip
 """
 
@@ -25,10 +27,19 @@ DEFAULT_CONFIG = os.path.join(ROOT, "customitems", "customitems.toml")
 DEFAULT_OUT = os.path.join(ROOT, "resourcepack", "customitems.zip")
 PACK_FORMAT = 104  # Minecraft 26.4
 
+# Valeurs de la propriete "instrument" du note_block (etat vanilla).
+NOTE_INSTRUMENTS = [
+    "harp", "basedrum", "snare", "hat", "bass", "flute", "bell", "guitar",
+    "chime", "xylophone", "iron_xylophone", "cow_bell", "didgeridoo", "bit",
+    "banjo", "pling", "trumpet", "trumpet_exposed", "trumpet_oxidized",
+    "trumpet_weathered", "zombie", "skeleton", "creeper", "dragon",
+    "wither_skeleton", "piglin", "custom_head",
+]
+
 
 def parse_config(path):
     """Petit parseur TOML suffisant pour ce fichier de config (sans dependance)."""
-    cfg = {"pack": {}, "items": []}
+    cfg = {"pack": {}, "items": [], "blocks": []}
     section = None
     current = None
     with open(path, "r", encoding="utf-8") as fh:
@@ -44,6 +55,11 @@ def parse_config(path):
                 current = {}
                 cfg["items"].append(current)
                 continue
+            if line == "[[blocks]]":
+                section = "block"
+                current = {}
+                cfg["blocks"].append(current)
+                continue
             key, _, value = line.partition("=")
             key = key.strip()
             value = value.strip()
@@ -57,7 +73,7 @@ def parse_config(path):
                 parsed = value
             if section == "pack":
                 cfg["pack"][key] = parsed
-            elif section == "item" and current is not None:
+            elif section in ("item", "block") and current is not None:
                 current[key] = parsed
     return cfg
 
@@ -74,7 +90,7 @@ def shade(rgb, factor):
 
 
 def write_png(path, pixels):
-    """pixels: liste de 16 lignes de 16 tuples (r,g,b,a)."""
+    """pixels: liste de lignes de tuples (r,g,b,a)."""
     height = len(pixels)
     width = len(pixels[0])
     raw = b"".join(
@@ -104,21 +120,17 @@ def draw_sword(rgb):
     dark = shade(rgb, 0.6)
     handle = (92, 58, 32, 255)
     guard = (214, 176, 70, 255)
-    # lame en diagonale (bas-gauche -> haut-droite)
     for i in range(4, 14):
         px[15 - i][i] = blade + (255,)
         if i + 1 < 16:
             px[15 - i][i + 1] = light + (255,)
         if i - 1 >= 0:
             px[16 - i][i - 1] = dark + (255,)
-    # pointe
     px[0][15] = light + (255,)
     px[1][15] = blade + (255,)
     px[0][14] = blade + (255,)
-    # garde
     for x, y in ((3, 12), (4, 11), (2, 11), (3, 10)):
         px[y][x] = guard
-    # manche
     for x, y in ((2, 13), (1, 14), (0, 15), (1, 13), (2, 14)):
         px[y][x] = handle
     return px
@@ -128,13 +140,11 @@ def draw_gem(rgb):
     px = blank()
     light = shade(rgb, 1.4)
     dark = shade(rgb, 0.55)
-    mid = rgb
-    # losange
     for y in range(2, 14):
         dist = abs(y - 7.5)
         half = int(6 - dist)
         for x in range(8 - half, 8 + half + 1):
-            px[y][x] = mid + (255,)
+            px[y][x] = rgb + (255,)
     for y in range(3, 8):
         for x in range(4, 8):
             if px[y][x][3]:
@@ -146,45 +156,110 @@ def draw_gem(rgb):
     return px
 
 
+def draw_block(rgb):
+    """Texture 16x16 de bloc : bord fonce, cadre, motif central."""
+    px = blank()
+    dark = shade(rgb, 0.55)
+    light = shade(rgb, 1.3)
+    for y in range(16):
+        for x in range(16):
+            if x in (0, 15) or y in (0, 15):
+                px[y][x] = dark + (255,)
+            elif x in (1, 14) or y in (1, 14):
+                px[y][x] = light + (255,)
+            elif (x in (4, 11) and 4 <= y <= 11) or (y in (4, 11) and 4 <= x <= 11):
+                px[y][x] = shade(rgb, 0.8) + (255,)
+            elif 6 <= x <= 9 and 6 <= y <= 9:
+                px[y][x] = light + (255,)
+            else:
+                px[y][x] = rgb + (255,)
+    return px
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+
+
 def build_pack(cfg, out_path):
     work = os.path.join(os.path.dirname(out_path), "_build")
-    assets = os.path.join(work, "assets", "custom")
-    for sub in ("items", "models/item", "textures/item"):
-        os.makedirs(os.path.join(assets, sub), exist_ok=True)
+    custom = os.path.join(work, "assets", "custom")
+    for sub in ("items", "models/item", "models/block", "textures/item", "textures/block"):
+        os.makedirs(os.path.join(custom, sub), exist_ok=True)
 
-    meta = {
-        "pack": {
-            "description": cfg["pack"].get("description", "CustomItems 26.4"),
-            "min_format": [PACK_FORMAT, 0],
-            "max_format": [PACK_FORMAT, 0],
-        }
-    }
-    with open(os.path.join(work, "pack.mcmeta"), "w", encoding="utf-8") as fh:
-        json.dump(meta, fh, indent=2)
+    write_json(
+        os.path.join(work, "pack.mcmeta"),
+        {
+            "pack": {
+                "description": cfg["pack"].get("description", "CustomItems 26.4"),
+                "min_format": [PACK_FORMAT, 0],
+                "max_format": [PACK_FORMAT, 0],
+            }
+        },
+    )
 
+    # ---- items customs
     for item in cfg["items"]:
         item_id = item["id"]
         base = item.get("base", "minecraft:paper").split(":")[-1]
         rgb = hex_to_rgb(item.get("color"))
         is_tool = any(k in base for k in ("sword", "axe", "pickaxe", "shovel", "hoe"))
         pixels = draw_sword(rgb) if is_tool else draw_gem(rgb)
-        write_png(os.path.join(assets, "textures", "item", item_id + ".png"), pixels)
+        write_png(os.path.join(custom, "textures", "item", item_id + ".png"), pixels)
+        write_json(
+            os.path.join(custom, "items", item_id + ".json"),
+            {"model": {"type": "minecraft:model", "model": f"custom:item/{item_id}"}},
+        )
+        write_json(
+            os.path.join(custom, "models", "item", item_id + ".json"),
+            {
+                "parent": "minecraft:item/handheld" if is_tool else "minecraft:item/generated",
+                "textures": {"layer0": f"custom:item/{item_id}"},
+            },
+        )
 
-        item_def = {
-            "model": {
-                "type": "minecraft:model",
-                "model": f"custom:item/{item_id}",
-            }
-        }
-        with open(os.path.join(assets, "items", item_id + ".json"), "w", encoding="utf-8") as fh:
-            json.dump(item_def, fh, indent=2)
+    # ---- blocs customs (etats de note_block)
+    # cle (instrument, note) -> id du bloc custom
+    custom_states = {}
+    for block in cfg["blocks"]:
+        block_id = block["id"]
+        rgb = hex_to_rgb(block.get("color"))
+        write_png(
+            os.path.join(custom, "textures", "block", block_id + ".png"),
+            draw_block(rgb),
+        )
+        write_json(
+            os.path.join(custom, "models", "block", block_id + ".json"),
+            {
+                "parent": "minecraft:block/cube_all",
+                "textures": {"all": f"custom:block/{block_id}"},
+            },
+        )
+        # L'item du bloc utilise le modele de bloc (transforms vanilla incluses)
+        write_json(
+            os.path.join(custom, "items", block_id + ".json"),
+            {"model": {"type": "minecraft:model", "model": f"custom:block/{block_id}"}},
+        )
+        instrument = block.get("instrument", "harp")
+        note = int(block.get("note", 0))
+        custom_states[(instrument, note)] = block_id
 
-        model = {
-            "parent": "minecraft:item/handheld" if is_tool else "minecraft:item/generated",
-            "textures": {"layer0": f"custom:item/{item_id}"},
-        }
-        with open(os.path.join(assets, "models", "item", item_id + ".json"), "w", encoding="utf-8") as fh:
-            json.dump(model, fh, indent=2)
+    if cfg["blocks"]:
+        variants = {}
+        for instrument in NOTE_INSTRUMENTS:
+            for note in range(25):
+                for powered in ("false", "true"):
+                    key = f"instrument={instrument},note={note},powered={powered}"
+                    if powered == "false" and (instrument, note) in custom_states:
+                        model = f"custom:block/{custom_states[(instrument, note)]}"
+                    else:
+                        model = "minecraft:block/note_block"
+                    variants[key] = {"model": model}
+        write_json(
+            os.path.join(work, "assets", "minecraft", "blockstates", "note_block.json"),
+            {"variants": variants},
+        )
 
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     if os.path.exists(out_path):
@@ -206,6 +281,7 @@ def main():
     sha1 = build_pack(cfg, out)
     print(f"pack: {out}")
     print(f"items: {', '.join(i['id'] for i in cfg['items'])}")
+    print(f"blocks: {', '.join(b['id'] for b in cfg['blocks'])}")
     print(f"sha1: {sha1}")
 
 

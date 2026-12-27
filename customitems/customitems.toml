@@ -1,14 +1,16 @@
 # CustomItems - configuration du plugin (Pumpkin 0.3.0, MC 26.4)
 # Le meme fichier sert au generateur de resource pack (packgen/build_pack.py).
+# La config est integree dans le plugin au build : rebuild apres modification.
 
 [pack]
 # URL publique du zip genere (doit etre accessible par les joueurs)
 url = "https://raw.githubusercontent.com/Nathmatt22/pumpkin-launcher/main/resourcepack/customitems.zip"
 # SHA1 du zip (rempli par packgen/build_pack.py)
-sha1 = "e8a1332ec567433fa5535ec0289e1956a7d87eb1"
+sha1 = "8b4c7a5f7ad49bd63a5ab0dd84bf9b1120c8c3e9"
 forced = false
 prompt = "Serveur 26.4 - packs custom"
 
+# ---------------------------------------------------------------- items
 [[items]]
 id = "ruby_sword"
 base = "minecraft:diamond_sword"
@@ -28,3 +30,24 @@ id = "sapphire_gem"
 base = "minecraft:diamond"
 name = "Saphir"
 color = "#2f6bff"
+
+# --------------------------------------------------------------- blocs
+# Les blocs custom utilisent un note_block avec une note unique (10..24 max)
+# et un instrument donne. Le resource pack remplace le rendu de cet etat.
+[[blocks]]
+id = "ruby_block"
+base = "minecraft:note_block"
+name = "Bloc de rubis"
+lore = ["Un bloc de rubis massif"]
+color = "#b00d4a"
+instrument = "harp"
+note = 10
+
+[[blocks]]
+id = "emerald_block"
+base = "minecraft:note_block"
+name = "Bloc d'emeraude"
+lore = ["Un bloc d'emeraude massif"]
+color = "#1fae62"
+instrument = "harp"
+note = 11
