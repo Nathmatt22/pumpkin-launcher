@@ -340,7 +340,7 @@ impl Plugin for CustomItems {
         }
 
         let permission = Permission {
-            node: "customitems.command".into(),
+            node: "customitems:command".into(),
             description: "Utiliser /custom".into(),
             default: PermissionDefault::Op(PermissionLevel::Two),
             children: Vec::new(),
@@ -367,7 +367,7 @@ impl Plugin for CustomItems {
             .then(list)
             .then(pack);
         context
-            .register_command(custom, "customitems.command".to_string())
+            .register_command(custom, "customitems:command".to_string())
             .await;
 
         context.register_event_handler::<PlayerJoinEvent, _>(OnJoin, EventPriority::Normal, false);
