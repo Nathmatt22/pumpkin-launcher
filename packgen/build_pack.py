@@ -220,7 +220,7 @@ def build_pack(cfg, out_path):
         )
 
     # ---- blocs customs (etats de note_block)
-    # cle (instrument, note) -> id du bloc custom
+    # cle note -> id du bloc custom (la note est unique par bloc)
     custom_states = {}
     for block in cfg["blocks"]:
         block_id = block["id"]
@@ -241,9 +241,10 @@ def build_pack(cfg, out_path):
             os.path.join(custom, "items", block_id + ".json"),
             {"model": {"type": "minecraft:model", "model": f"custom:block/{block_id}"}},
         )
-        instrument = block.get("instrument", "harp")
         note = int(block.get("note", 0))
-        custom_states[(instrument, note)] = block_id
+        # Le note_block recalcule son instrument selon les blocs voisins :
+        # on associe donc la note custom a TOUS les instruments.
+        custom_states[note] = block_id
 
     if cfg["blocks"]:
         variants = {}
@@ -251,8 +252,8 @@ def build_pack(cfg, out_path):
             for note in range(25):
                 for powered in ("false", "true"):
                     key = f"instrument={instrument},note={note},powered={powered}"
-                    if powered == "false" and (instrument, note) in custom_states:
-                        model = f"custom:block/{custom_states[(instrument, note)]}"
+                    if powered == "false" and note in custom_states:
+                        model = f"custom:block/{custom_states[note]}"
                     else:
                         model = "minecraft:block/note_block"
                     variants[key] = {"model": model}

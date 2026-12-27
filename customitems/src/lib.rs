@@ -29,7 +29,9 @@ use pumpkin_plugin_api::{
         permission::{Permission, PermissionDefault, PermissionLevel},
         player::{JavaResourcePack, Player},
         uuid::Uuid,
-        world::{BlockDirection, BlockFlags, get_block_by_name, resolve_block_state},
+        world::{
+            BlockDirection, BlockFlags, BlockPos, World, get_block_by_name, resolve_block_state,
+        },
     },
     register_plugin,
 };
@@ -129,6 +131,7 @@ struct ResolvedBlock {
     name: String,
     lore: Vec<String>,
     state_id: u16,
+    note: u8,
 }
 
 static BLOCKS: LazyLock<RwLock<Vec<ResolvedBlock>>> = LazyLock::new(|| RwLock::new(Vec::new()));
@@ -169,6 +172,7 @@ fn resolve_blocks(cfg: &Config) -> Vec<ResolvedBlock> {
                     name: block.name.clone(),
                     lore: block.lore.clone(),
                     state_id,
+                    note: block.note,
                 });
             }
             None => {
@@ -266,8 +270,29 @@ fn all_ids() -> Vec<String> {
     ids
 }
 
-fn block_for_state(state_id: u16) -> Option<ResolvedBlock> {
-    current_blocks().into_iter().find(|b| b.state_id == state_id)
+/// Retourne le bloc custom present a `pos`, d'apres la note du note_block.
+///
+/// Le note_block recalcule son instrument quand un voisin change : on ne peut
+/// donc pas se fier a l'id d'etat exact, seulement a la note (unique par bloc).
+fn custom_block_at(world: &World, pos: BlockPos) -> Option<ResolvedBlock> {
+    let state = world.get_block_state(pos);
+    if state.block_name.rsplit(':').next() != Some("note_block") {
+        return None;
+    }
+    let mut note: Option<u8> = None;
+    let mut powered = false;
+    for (key, value) in &state.properties {
+        if key == "note" {
+            note = value.parse().ok();
+        } else if key == "powered" {
+            powered = value == "true";
+        }
+    }
+    if powered {
+        return None;
+    }
+    let note = note?;
+    current_blocks().into_iter().find(|b| b.note == note)
 }
 
 fn block_for_item_model(model: &str) -> Option<ResolvedBlock> {
@@ -595,8 +620,7 @@ impl EventHandler<BlockBreakEvent> for OnBlockBreak {
         let Ok(ev) = event.get() else {
             return;
         };
-        let state = ev.target_world.get_block_state_id(ev.block_pos);
-        let Some(block) = block_for_state(state) else {
+        let Some(block) = custom_block_at(&ev.target_world, ev.block_pos) else {
             return;
         };
         let _ = event.update(|e| e.should_drop = false);
@@ -629,8 +653,7 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
         };
         let player = ev.player;
         let world = player.get_world();
-        let state = world.get_block_state_id(clicked);
-        if block_for_state(state).is_none() {
+        if custom_block_at(&world, clicked).is_none() {
             return;
         }
         // Toujours annuler : le note_block ne doit ni changer de note ni jouer de son.
@@ -648,12 +671,12 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
             return;
         };
         let target = match face {
-            BlockDirection::Down => pumpkin_plugin_api::host::world::BlockPos { x: clicked.x, y: clicked.y - 1, z: clicked.z },
-            BlockDirection::Up => pumpkin_plugin_api::host::world::BlockPos { x: clicked.x, y: clicked.y + 1, z: clicked.z },
-            BlockDirection::North => pumpkin_plugin_api::host::world::BlockPos { x: clicked.x, y: clicked.y, z: clicked.z - 1 },
-            BlockDirection::South => pumpkin_plugin_api::host::world::BlockPos { x: clicked.x, y: clicked.y, z: clicked.z + 1 },
-            BlockDirection::West => pumpkin_plugin_api::host::world::BlockPos { x: clicked.x - 1, y: clicked.y, z: clicked.z },
-            BlockDirection::East => pumpkin_plugin_api::host::world::BlockPos { x: clicked.x + 1, y: clicked.y, z: clicked.z },
+            BlockDirection::Down => BlockPos { x: clicked.x, y: clicked.y - 1, z: clicked.z },
+            BlockDirection::Up => BlockPos { x: clicked.x, y: clicked.y + 1, z: clicked.z },
+            BlockDirection::North => BlockPos { x: clicked.x, y: clicked.y, z: clicked.z - 1 },
+            BlockDirection::South => BlockPos { x: clicked.x, y: clicked.y, z: clicked.z + 1 },
+            BlockDirection::West => BlockPos { x: clicked.x - 1, y: clicked.y, z: clicked.z },
+            BlockDirection::East => BlockPos { x: clicked.x + 1, y: clicked.y, z: clicked.z },
         };
         if !world.get_block_state(target).replaceable {
             return;
@@ -689,7 +712,7 @@ impl EventHandler<BlockRedstoneEvent> for OnRedstone {
         let Ok(ev) = event.get() else {
             return;
         };
-        if block_for_state(ev.state_id).is_some() {
+        if custom_block_at(&ev.target_world, ev.block_pos).is_some() {
             let _ = event.update(|e| e.cancelled = true);
         }
     }
@@ -704,8 +727,7 @@ impl EventHandler<NotePlayEvent> for OnNotePlay {
             return;
         };
         for world in server.get_all_worlds() {
-            let state = world.get_block_state_id(ev.block_pos);
-            if block_for_state(state).is_some() {
+            if custom_block_at(&world, ev.block_pos).is_some() {
                 let _ = event.update(|e| e.cancelled = true);
                 return;
             }
@@ -723,7 +745,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.2.3".into(),
+            version: "0.2.4".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
