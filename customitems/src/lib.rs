@@ -29,7 +29,7 @@ use pumpkin_plugin_api::{
         permission::{Permission, PermissionDefault, PermissionLevel},
         player::{JavaResourcePack, Player},
         uuid::Uuid,
-        world::{BlockFlags, get_block_by_name, resolve_block_state},
+        world::{BlockDirection, BlockFlags, get_block_by_name, resolve_block_state},
     },
     register_plugin,
 };
@@ -612,7 +612,8 @@ impl EventHandler<BlockBreakEvent> for OnBlockBreak {
     }
 }
 
-/// Clic droit sur un bloc custom : on empeche le changement de note du note_block.
+/// Clic droit sur un bloc custom : empeche le changement de note (et le son),
+/// et place le bloc tenu contre lui si c'est un bloc placable.
 struct OnInteract;
 
 impl EventHandler<PlayerInteractEvent> for OnInteract {
@@ -623,22 +624,60 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
         if !matches!(ev.action, InteractAction::RightClickBlock) {
             return;
         }
-        let Some(pos) = ev.clicked_pos else {
+        let Some(clicked) = ev.clicked_pos else {
             return;
         };
-        let state = ev.player.get_world().get_block_state_id(pos);
+        let player = ev.player;
+        let world = player.get_world();
+        let state = world.get_block_state_id(clicked);
         if block_for_state(state).is_none() {
             return;
         }
-        // Si le joueur tient un bloc placable, on le laisse poser contre le bloc custom
-        // (le placement passera par OnBlockPlace pour les blocs customs).
-        if let Some(stack) = ev.player.get_inventory().get_main_hand() {
-            let key = stack.get_registry_key().await;
-            if get_block_by_name(&key).is_some() {
-                return;
+        // Toujours annuler : le note_block ne doit ni changer de note ni jouer de son.
+        let _ = event.update(|e| e.cancelled = true);
+
+        let Some(face) = ev.clicked_face else {
+            return;
+        };
+        let Some(stack) = player.get_inventory().get_main_hand() else {
+            return;
+        };
+        let key = stack.get_registry_key().await;
+        // Seuls les blocs placables peuvent etre poses contre le bloc custom.
+        let Some(vanilla_block) = get_block_by_name(&key) else {
+            return;
+        };
+        let target = match face {
+            BlockDirection::Down => pumpkin_plugin_api::host::world::BlockPos { x: clicked.x, y: clicked.y - 1, z: clicked.z },
+            BlockDirection::Up => pumpkin_plugin_api::host::world::BlockPos { x: clicked.x, y: clicked.y + 1, z: clicked.z },
+            BlockDirection::North => pumpkin_plugin_api::host::world::BlockPos { x: clicked.x, y: clicked.y, z: clicked.z - 1 },
+            BlockDirection::South => pumpkin_plugin_api::host::world::BlockPos { x: clicked.x, y: clicked.y, z: clicked.z + 1 },
+            BlockDirection::West => pumpkin_plugin_api::host::world::BlockPos { x: clicked.x - 1, y: clicked.y, z: clicked.z },
+            BlockDirection::East => pumpkin_plugin_api::host::world::BlockPos { x: clicked.x + 1, y: clicked.y, z: clicked.z },
+        };
+        if !world.get_block_state(target).replaceable {
+            return;
+        }
+        let place_state = match stack.get_item_model().await.map(|m| m.to_string()) {
+            Some(model) => match block_for_item_model(&model) {
+                Some(custom) => custom.state_id,
+                None => vanilla_block.default_state_id,
+            },
+            None => vanilla_block.default_state_id,
+        };
+        let flags = BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS;
+        world.set_block_state(target, place_state, flags).await;
+        player.send_block_change(target, place_state);
+        if !matches!(player.get_gamemode(), GameMode::Creative) {
+            let inventory = player.get_inventory();
+            let count = stack.get_count().await;
+            if count <= 1 {
+                inventory.set_main_hand(None).await;
+            } else {
+                stack.set_count(count - 1).await;
+                inventory.set_main_hand(Some(stack)).await;
             }
         }
-        let _ = event.update(|e| e.cancelled = true);
     }
 }
 
@@ -684,7 +723,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.2.2".into(),
+            version: "0.2.3".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
