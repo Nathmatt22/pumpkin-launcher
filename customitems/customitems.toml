@@ -71,3 +71,4 @@ state = { axis = "y" }
 [volcano]
 world = "volcano"
 seed = 424242
+biome = "customitems:volcano"
