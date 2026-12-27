@@ -29,7 +29,7 @@ use pumpkin_plugin_api::{
         permission::{Permission, PermissionDefault, PermissionLevel},
         player::{JavaResourcePack, Player},
         uuid::Uuid,
-        world::{BlockFlags, resolve_block_state},
+        world::{BlockFlags, get_block_by_name, resolve_block_state},
     },
     register_plugin,
 };
@@ -565,6 +565,13 @@ impl EventHandler<BlockPlaceEvent> for OnBlockPlace {
             return;
         };
         let _ = event.update(|e| e.cancelled = true);
+        // Place l'etat custom et corrige tout de suite le client (evite l'affichage note_block)
+        let flags = BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS;
+        player
+            .get_world()
+            .set_block_state(pos, block.state_id, flags)
+            .await;
+        player.send_block_change(pos, block.state_id);
         // En survie on consomme l'item place, en creatif on le garde (comme un vrai bloc)
         if !matches!(player.get_gamemode(), GameMode::Creative) {
             let inventory = player.get_inventory();
@@ -576,11 +583,6 @@ impl EventHandler<BlockPlaceEvent> for OnBlockPlace {
                 inventory.set_main_hand(Some(stack)).await;
             }
         }
-        let flags = BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS;
-        player
-            .get_world()
-            .set_block_state(pos, block.state_id, flags)
-            .await;
         tracing::info!("Bloc custom {} place par {}", block.id, player.get_name());
     }
 }
@@ -625,9 +627,18 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
             return;
         };
         let state = ev.player.get_world().get_block_state_id(pos);
-        if block_for_state(state).is_some() {
-            let _ = event.update(|e| e.cancelled = true);
+        if block_for_state(state).is_none() {
+            return;
         }
+        // Si le joueur tient un bloc placable, on le laisse poser contre le bloc custom
+        // (le placement passera par OnBlockPlace pour les blocs customs).
+        if let Some(stack) = ev.player.get_inventory().get_main_hand() {
+            let key = stack.get_registry_key().await;
+            if get_block_by_name(&key).is_some() {
+                return;
+            }
+        }
+        let _ = event.update(|e| e.cancelled = true);
     }
 }
 
@@ -673,7 +684,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.2.1".into(),
+            version: "0.2.2".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
