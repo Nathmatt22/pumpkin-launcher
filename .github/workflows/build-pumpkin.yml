@@ -41,5 +41,5 @@ jobs:
           gh release view pumpkin-0.3.1 >/dev/null 2>&1 || gh release create pumpkin-0.3.1 \
             --title "Pumpkin 0.3.1 (glibc 2.39 / Ubuntu 24.04)" \
             --notes "Build du tag 0.3.1+26.4.1-26.70 sur Ubuntu 24.04, compatible conteneur Debian 13 (glibc 2.41). Taille: ${SIZE} octets."
-          gh release upload pumpkin-0.3.1 pumpkin-X64-Linux --clobber
+          gh release upload pumpkin-0.3.1 pumpkin-X64-Linux --clobber --repo "$REPO"
           echo "binary size: ${SIZE}"
