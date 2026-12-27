@@ -1,0 +1,45 @@
+name: Build Pumpkin 0.3.1 (glibc compatible)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "4"
+  CARGO_PROFILE_RELEASE_LTO: thin
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Pumpkin-MC/Pumpkin
+          ref: 0.3.1+26.4.1-26.70
+          submodules: recursive
+
+      - run: rustup update stable && rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Pumpkin
+        run: cargo build --release --bin pumpkin
+
+      - name: Prepare binary
+        run: |
+          cp target/release/pumpkin pumpkin-X64-Linux
+          ls -la pumpkin-X64-Linux
+          echo "SIZE=$(stat -c%s pumpkin-X64-Linux)" >> "$GITHUB_ENV"
+
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view pumpkin-0.3.1 >/dev/null 2>&1 || gh release create pumpkin-0.3.1 \
+            --title "Pumpkin 0.3.1 (glibc 2.39 / Ubuntu 24.04)" \
+            --notes "Build du tag 0.3.1+26.4.1-26.70 sur Ubuntu 24.04, compatible conteneur Debian 13 (glibc 2.41). Taille: ${SIZE} octets."
+          gh release upload pumpkin-0.3.1 pumpkin-X64-Linux --clobber
+          echo "binary size: ${SIZE}"
