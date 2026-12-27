@@ -6,7 +6,7 @@
 # URL publique du zip genere (doit etre accessible par les joueurs)
 url = "https://raw.githubusercontent.com/Nathmatt22/pumpkin-launcher/b73d1a2/resourcepack/customitems.zip"
 # SHA1 du zip (rempli par packgen/build_pack.py)
-sha1 = "00a944af532e4bdade02c27236aa05d39260b465"
+sha1 = "d30fd2f294fc140293bc9ae21e170a7657e7beea"
 forced = false
 prompt = "Serveur 26.4 - packs custom"
 
@@ -31,17 +31,23 @@ base = "minecraft:diamond"
 name = "Saphir"
 color = "#2f6bff"
 
+[[items]]
+id = "ruby"
+base = "minecraft:diamond"
+name = "Rubis"
+color = "#e0115f"
+
 # --------------------------------------------------------------- blocs
-# Les blocs custom utilisent un bloc de base en pierre (furnace) :
-# cube plein, durete 3.5, minable uniquement a la pioche (sinon aucun drop).
-# Chaque bloc custom prend une orientation (facing) unique sur ce bloc de base.
+# Les blocs custom utilisent un bloc de base vanilla (four, pilier...) :
+# la durete et l'outil requis viennent du bloc de base.
+# `state` donne les proprietes qui identifient le bloc custom.
 [[blocks]]
 id = "ruby_block"
 base = "minecraft:furnace"
 name = "Bloc de rubis"
 lore = ["Un bloc de rubis massif"]
 color = "#b00d4a"
-facing = "north"
+state = { facing = "north" }
 
 [[blocks]]
 id = "emerald_block"
@@ -49,4 +55,19 @@ base = "minecraft:furnace"
 name = "Bloc d'emeraude"
 lore = ["Un bloc d'emeraude massif"]
 color = "#1fae62"
-facing = "east"
+state = { facing = "east" }
+
+[[blocks]]
+id = "ruby_ore"
+base = "minecraft:purpur_pillar"
+name = "Minerai de rubis"
+lore = ["Se mine a la pioche, donne un rubis"]
+color = "#d61f4a"
+ore = true
+drop = "ruby"
+state = { axis = "y" }
+
+# ------------------------------------------------------------- generation
+[volcano]
+world = "volcano"
+seed = 424242

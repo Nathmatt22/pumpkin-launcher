@@ -20,6 +20,7 @@ import os
 import shutil
 import struct
 import sys
+import tomllib
 import zipfile
 import zlib
 
@@ -39,45 +40,12 @@ NOTE_INSTRUMENTS = [
 
 
 def parse_config(path):
-    """Petit parseur TOML suffisant pour ce fichier de config (sans dependance)."""
-    cfg = {"pack": {}, "items": [], "blocks": []}
-    section = None
-    current = None
-    with open(path, "r", encoding="utf-8") as fh:
-        for raw in fh:
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            if line == "[pack]":
-                section = "pack"
-                continue
-            if line == "[[items]]":
-                section = "item"
-                current = {}
-                cfg["items"].append(current)
-                continue
-            if line == "[[blocks]]":
-                section = "block"
-                current = {}
-                cfg["blocks"].append(current)
-                continue
-            key, _, value = line.partition("=")
-            key = key.strip()
-            value = value.strip()
-            if value.startswith("["):
-                parsed = json.loads(value)
-            elif value in ("true", "false"):
-                parsed = value == "true"
-            elif value.startswith('"'):
-                parsed = json.loads(value)
-            else:
-                parsed = value
-            if section == "pack":
-                cfg["pack"][key] = parsed
-            elif section in ("item", "block") and current is not None:
-                current[key] = parsed
+    with open(path, "rb") as fh:
+        cfg = tomllib.load(fh)
+    cfg.setdefault("pack", {})
+    cfg.setdefault("items", [])
+    cfg.setdefault("blocks", [])
     return cfg
-
 
 def hex_to_rgb(color, fallback=(200, 40, 40)):
     color = (color or "").lstrip("#")
@@ -177,6 +145,59 @@ def draw_block(rgb):
     return px
 
 
+def draw_ore(rgb):
+    """Texture 16x16 de minerai : pierre sombre + taches de couleur."""
+    px = blank()
+    base = (74, 70, 82)
+    dark = shade(base, 0.8)
+    light = shade(base, 1.15)
+    for y in range(16):
+        for x in range(16):
+            h = (x * 73 + y * 151 + x * y * 13) % 17
+            if h in (0, 1, 2):
+                px[y][x] = dark + (255,)
+            elif h in (3, 4):
+                px[y][x] = light + (255,)
+            else:
+                px[y][x] = base + (255,)
+    ore = rgb + (255,)
+    bright = shade(rgb, 1.35) + (255,)
+    for cx, cy in ((3, 3), (11, 2), (7, 8), (2, 12), (12, 11)):
+        for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1), (2, 1), (1, 2)):
+            x, y = cx + dx, cy + dy
+            if 0 <= x < 16 and 0 <= y < 16:
+                px[y][x] = ore
+        px[cy][cx] = bright
+    return px
+
+
+BASE_PROPERTIES = {
+    "furnace": {
+        "facing": ["north", "east", "south", "west"],
+        "lit": ["false", "true"],
+    },
+    "stonecutter": {"facing": ["north", "east", "south", "west"]},
+    "purpur_pillar": {"axis": ["x", "y", "z"]},
+    "deepslate": {"axis": ["x", "y", "z"]},
+}
+
+
+def state_key(state):
+    return ",".join(f"{k}={state[k]}" for k in sorted(state))
+
+
+def vanilla_variant(base, combo):
+    """Variante par defaut (bloc vanilla) pour un etat non custom."""
+    if base == "purpur_pillar":
+        axis = combo.get("axis", "y")
+        if axis == "y":
+            return {"model": "minecraft:block/purpur_pillar"}
+        if axis == "x":
+            return {"model": "minecraft:block/purpur_pillar_horizontal", "x": 90, "y": 90}
+        return {"model": "minecraft:block/purpur_pillar_horizontal", "x": 90}
+    return {"model": f"minecraft:block/{base}"}
+
+
 def write_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
@@ -222,14 +243,15 @@ def build_pack(cfg, out_path):
         )
 
     # ---- blocs customs (etats d'un bloc de base, ex: stonecutter)
-    # base -> { facing -> id du bloc custom }
-    custom_facings = {}
+    # base -> { "cle=val,cle2=val2" -> id du bloc custom }
+    custom_states = {}
     for block in cfg["blocks"]:
         block_id = block["id"]
         rgb = hex_to_rgb(block.get("color"))
+        pixels = draw_ore(rgb) if block.get("ore") else draw_block(rgb)
         write_png(
             os.path.join(custom, "textures", "block", block_id + ".png"),
-            draw_block(rgb),
+            pixels,
         )
         write_json(
             os.path.join(custom, "models", "block", block_id + ".json"),
@@ -244,26 +266,28 @@ def build_pack(cfg, out_path):
             {"model": {"type": "minecraft:model", "model": f"custom:block/{block_id}"}},
         )
         base = block.get("base", "minecraft:furnace").split(":")[-1]
-        facing = block.get("facing", "north")
-        custom_facings.setdefault(base, {})[facing] = block_id
-
-    for base, facings in custom_facings.items():
-        variants = {}
+        state = dict(block.get("state", {}))
         if base == "furnace":
-            for lit in ("false", "true"):
-                for facing in ("north", "east", "south", "west"):
-                    if lit == "false" and facing in facings:
-                        model = f"custom:block/{facings[facing]}"
-                    else:
-                        model = "minecraft:block/furnace"
-                    variants[f"facing={facing},lit={lit}"] = {"model": model}
-        else:
-            for facing in ("north", "east", "south", "west"):
-                if facing in facings:
-                    model = f"custom:block/{facings[facing]}"
+            state.setdefault("facing", "north")
+            state.setdefault("lit", "false")
+        custom_states.setdefault(base, {})[state_key(state)] = block_id
+
+    for base, states in custom_states.items():
+        variants = {}
+        props = BASE_PROPERTIES.get(base)
+        if props:
+            keys = list(props.keys())
+            combos = [{}]
+            for key in keys:
+                combos = [dict(c, **{key: v}) for c in combos for v in props[key]]
+            for combo in combos:
+                key = state_key(combo)
+                if key in states:
+                    variants[key] = {"model": f"custom:block/{states[key]}"}
                 else:
-                    model = f"minecraft:block/{base}"
-                variants[f"facing={facing}"] = {"model": model}
+                    variants[key] = vanilla_variant(base, combo)
+        else:
+            variants[""] = {"model": f"custom:block/{next(iter(states.values()))}"}
         write_json(
             os.path.join(work, "assets", "minecraft", "blockstates", base + ".json"),
             {"variants": variants},

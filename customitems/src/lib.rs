@@ -1,16 +1,17 @@
 //! CustomItems - plugin Pumpkin façon "CraftEngine" (MVP)
 //!
 //! - Items customs : config + resource pack + `/custom give`
-//! - Blocs customs : note_block avec etat dedie (note + instrument), rendu par le resource pack
+//! - Blocs customs : etat dedie d'un bloc vanilla (four, pilier...), rendu par le resource pack
+//! - Generation : monde "volcano" (biome volcanique) avec minerai de rubis
 //! - Interface : `/custom` ouvre un coffre listant tous les items/blocs customs (clic = recevoir)
 
 #![cfg(target_family = "wasm")]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex, RwLock};
 
 use pumpkin_plugin_api::{
-    Context, EventPriority, ItemStack, ItemStackExt, Plugin, PluginMetadata, Result, Screen,
+    ChunkBuffer, Context, EventPriority, ItemStack, ItemStackExt, Plugin, PluginMetadata, Result, Screen,
     Server, TextComponent,
     commands::{CommandHandler, CommandSuggestionHandler},
     events::{
@@ -29,11 +30,14 @@ use pumpkin_plugin_api::{
         permission::{Permission, PermissionDefault, PermissionLevel},
         player::{JavaResourcePack, Player},
         uuid::Uuid,
+        biomes::Biome,
+        server::Dimension,
         world::{
             BlockDirection, BlockFlags, BlockPos, World, get_block_by_name, resolve_block_state,
         },
     },
     register_plugin,
+    worldgen::{ChunkGenerator, register_chunk_generator},
 };
 
 /// Config par défaut embarquée dans le wasm.
@@ -89,16 +93,41 @@ struct BlockConfig {
     name: String,
     #[serde(default)]
     lore: Vec<String>,
-    #[serde(default = "default_facing")]
-    facing: String,
+    /// Proprietes qui definissent l'etat custom (ex: facing = "north").
+    #[serde(default)]
+    state: BTreeMap<String, String>,
+    /// Id de l'item lache au minage (par defaut le bloc lui-meme).
+    #[serde(default)]
+    drop: Option<String>,
 }
 
 fn default_block_base() -> String {
     "minecraft:furnace".to_string()
 }
 
-fn default_facing() -> String {
-    "north".to_string()
+#[derive(Clone, Debug, serde::Deserialize)]
+struct VolcanoConfig {
+    #[serde(default = "default_volcano_world")]
+    world: String,
+    #[serde(default = "default_volcano_seed")]
+    seed: i64,
+}
+
+fn default_volcano_world() -> String {
+    "volcano".to_string()
+}
+
+fn default_volcano_seed() -> i64 {
+    424242
+}
+
+impl Default for VolcanoConfig {
+    fn default() -> Self {
+        Self {
+            world: default_volcano_world(),
+            seed: default_volcano_seed(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -109,6 +138,8 @@ struct Config {
     items: Vec<ItemConfig>,
     #[serde(default)]
     blocks: Vec<BlockConfig>,
+    #[serde(default)]
+    volcano: VolcanoConfig,
 }
 
 impl Config {
@@ -122,13 +153,14 @@ impl Config {
 
 static CONFIG: LazyLock<RwLock<Config>> = LazyLock::new(|| RwLock::new(Config::parse(DEFAULT_CONFIG)));
 
-/// Bloc custom résolu : état du bloc de base (ex: stonecutter[facing=north]).
+/// Bloc custom résolu : état du bloc de base (ex: furnace[facing=north,lit=false]).
 #[derive(Clone, Debug)]
 struct ResolvedBlock {
     id: String,
     state_id: u16,
     base_name: String,
-    facing: String,
+    state: BTreeMap<String, String>,
+    drop: Option<String>,
 }
 
 static BLOCKS: LazyLock<RwLock<Vec<ResolvedBlock>>> = LazyLock::new(|| RwLock::new(Vec::new()));
@@ -155,32 +187,42 @@ fn resolve_blocks(cfg: &Config) -> Vec<ResolvedBlock> {
             .next()
             .unwrap_or(&block.base)
             .to_string();
-        let mut props = vec![("facing".to_string(), block.facing.clone())];
+        // Proprietes par defaut du bloc de base, puis celles de la config.
+        let mut state: BTreeMap<String, String> = BTreeMap::new();
         if base_name == "furnace" {
-            props.push(("lit".to_string(), "false".to_string()));
+            state.insert("lit".to_string(), "false".to_string());
         }
+        for (key, value) in &block.state {
+            state.insert(key.clone(), value.clone());
+        }
+        let props: Vec<(String, String)> = state
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let state_text: Vec<String> = state.iter().map(|(k, v)| format!("{k}={v}")).collect();
         match resolve_block_state(&block.base, &props) {
             Some(state_id) => {
                 tracing::info!(
-                    "CustomItems: bloc {} -> {}[facing={}] state={}",
+                    "CustomItems: bloc {} -> {}[{}] state={}",
                     block.id,
                     base_name,
-                    block.facing,
+                    state_text.join(","),
                     state_id
                 );
                 out.push(ResolvedBlock {
                     id: block.id.clone(),
                     state_id,
                     base_name,
-                    facing: block.facing.clone(),
+                    state,
+                    drop: block.drop.clone(),
                 });
             }
             None => {
                 tracing::warn!(
-                    "CustomItems: etat introuvable pour {} ({}[facing={}])",
+                    "CustomItems: etat introuvable pour {} ({}[{}])",
                     block.id,
                     block.base,
-                    block.facing
+                    state_text.join(",")
                 );
             }
         }
@@ -231,13 +273,13 @@ async fn build_item_stack(
         .await;
     stack
         .set_custom_name(Some(TextComponent::from_legacy_string(&format!(
-            "§f{name}"
+            "Â§f{name}"
         ))))
         .await;
     if !lore.is_empty() {
         let lines = lore
             .iter()
-            .map(|line| TextComponent::from_legacy_string(&format!("§7{line}")))
+            .map(|line| TextComponent::from_legacy_string(&format!("Â§7{line}")))
             .collect();
         stack.set_lore(lines).await;
     }
@@ -265,26 +307,20 @@ fn all_ids() -> Vec<String> {
     ids
 }
 
-/// Retourne le bloc custom present a `pos` : meme bloc de base et meme facing.
+
+/// Retourne le bloc custom present a `pos` : meme bloc de base et memes proprietes.
 fn custom_block_at(world: &World, pos: BlockPos) -> Option<ResolvedBlock> {
     let state = world.get_block_state(pos);
     let base_name = state.block_name.rsplit(':').next().unwrap_or(&state.block_name);
-    let mut facing: Option<String> = None;
-    let mut lit_false = true;
-    for (key, value) in &state.properties {
-        if key == "facing" {
-            facing = Some(value.clone());
-        } else if key == "lit" {
-            lit_false = value == "false";
-        }
-    }
-    if !lit_false {
-        return None;
-    }
-    let facing = facing?;
-    current_blocks()
-        .into_iter()
-        .find(|b| b.base_name == base_name && b.facing == facing)
+    current_blocks().into_iter().find(|b| {
+        b.base_name == base_name
+            && b.state.iter().all(|(key, value)| {
+                state
+                    .properties
+                    .iter()
+                    .any(|(k, v)| k == key && v == value)
+            })
+    })
 }
 
 fn block_for_item_model(model: &str) -> Option<ResolvedBlock> {
@@ -639,7 +675,8 @@ impl EventHandler<BlockBreakEvent> for OnBlockBreak {
                 return;
             }
         }
-        if let Some(stack) = build_by_id(&block.id).await {
+        let drop_id = block.drop.clone().unwrap_or_else(|| block.id.clone());
+        if let Some(stack) = build_by_id(&drop_id).await {
             let drop_pos = (
                 f64::from(ev.block_pos.x) + 0.5,
                 f64::from(ev.block_pos.y) + 0.5,
@@ -650,7 +687,7 @@ impl EventHandler<BlockBreakEvent> for OnBlockBreak {
                 .spawn_item_with_uuid(drop_pos, stack, drop_uuid, 0.0, 0.0)
                 .await;
         }
-        tracing::info!("Bloc custom {} casse (drop au sol)", block.id);
+        tracing::info!("Bloc custom {} casse (drop {} au sol)", block.id, drop_id);
     }
 }
 
@@ -753,6 +790,291 @@ impl EventHandler<NotePlayEvent> for OnNotePlay {
     }
 }
 
+// ------------------------------------------------------------- generation
+
+/// Melange deterministe de coordonnees + graine.
+fn hash2(x: i32, z: i32, seed: i64) -> u32 {
+    let mut h = (seed as u64)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (x as i64 as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+        ^ (z as i64 as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+    (h ^ (h >> 31)) as u32
+}
+
+fn hash3(x: i32, y: i32, z: i32, seed: i64) -> u32 {
+    hash2(y.wrapping_add((seed as i32).wrapping_mul(1013)), hash2(x, z, seed) as i32, seed ^ 0x55AA)
+}
+
+fn hash_f2(x: i32, z: i32, seed: i64) -> f64 {
+    (hash2(x, z, seed) % 10_000) as f64 / 10_000.0
+}
+
+/// Bruit de valeur lisse entre -1 et 1.
+fn value_noise(x: f64, z: f64, seed: i64) -> f64 {
+    let xi = x.floor() as i32;
+    let zi = z.floor() as i32;
+    let fx = x - f64::from(xi);
+    let fz = z - f64::from(zi);
+    let u = fx * fx * (3.0 - 2.0 * fx);
+    let v = fz * fz * (3.0 - 2.0 * fz);
+    let a = hash_f2(xi, zi, seed) * 2.0 - 1.0;
+    let b = hash_f2(xi + 1, zi, seed) * 2.0 - 1.0;
+    let c = hash_f2(xi, zi + 1, seed) * 2.0 - 1.0;
+    let d = hash_f2(xi + 1, zi + 1, seed) * 2.0 - 1.0;
+    let top = a + (b - a) * u;
+    let bottom = c + (d - c) * u;
+    top + (bottom - top) * v
+}
+
+const VOLCANO_CELL: i32 = 224;
+const VOLCANO_CRATER: f64 = 5.5;
+
+/// Volcan le plus proche d'un point : (cx, cz, rayon, hauteur).
+fn nearest_volcano(wx: f64, wz: f64, seed: i64) -> (f64, f64, f64, f64) {
+    let cell_x = (wx / f64::from(VOLCANO_CELL)).floor() as i32;
+    let cell_z = (wz / f64::from(VOLCANO_CELL)).floor() as i32;
+    let mut best: Option<(f64, f64, f64, f64, f64)> = None;
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            let cx_cell = cell_x + dx;
+            let cz_cell = cell_z + dz;
+            let (cx, cz, radius, height) = if cx_cell == 0 && cz_cell == 0 {
+                (0.0, 0.0, 38.0, 44.0)
+            } else {
+                let base_x = f64::from(cx_cell * VOLCANO_CELL);
+                let base_z = f64::from(cz_cell * VOLCANO_CELL);
+                let jx = hash_f2(cx_cell, cz_cell, seed ^ 11) * 120.0 - 60.0;
+                let jz = hash_f2(cx_cell, cz_cell, seed ^ 23) * 120.0 - 60.0;
+                let radius = 26.0 + hash_f2(cx_cell, cz_cell, seed ^ 37) * 14.0;
+                let height = 30.0 + hash_f2(cx_cell, cz_cell, seed ^ 51) * 18.0;
+                (base_x + 112.0 + jx, base_z + 112.0 + jz, radius, height)
+            };
+            let d = ((wx - cx).powi(2) + (wz - cz).powi(2)).sqrt();
+            if d < radius && best.is_none_or(|b| d < b.4) {
+                best = Some((cx, cz, radius, height, d));
+            }
+        }
+    }
+    match best {
+        Some((cx, cz, radius, height, _)) => (cx, cz, radius, height),
+        None => (0.0, 0.0, 0.0, 0.0),
+    }
+}
+
+/// Hauteur du terrain (sol + cone du volcan) et infos du volcan au point donne.
+fn terrain_at(wx: f64, wz: f64, seed: i64) -> (i32, f64, bool) {
+    let mut base = 64.0
+        + value_noise(wx / 90.0, wz / 90.0, seed) * 5.0
+        + value_noise(wx / 28.0, wz / 28.0, seed ^ 7) * 2.0;
+    let (cx, cz, radius, height) = nearest_volcano(wx, wz, seed);
+    let d = ((wx - cx).powi(2) + (wz - cz).powi(2)).sqrt();
+    let mut in_cone = false;
+    if radius > 0.0 && d < radius {
+        in_cone = true;
+        let mut cone = height * (1.0 - d / radius).powf(1.35);
+        if d < VOLCANO_CRATER {
+            cone -= 8.0 * (1.0 - d / VOLCANO_CRATER);
+        }
+        base += cone.max(0.0);
+    }
+    (base.floor() as i32, d, in_cone && radius > 0.0)
+}
+
+/// Point d'apparition sur le flanc du grand volcan (proche de 0,0).
+fn volcano_spawn(seed: i64) -> (f64, f64, f64) {
+    let x = 74.0;
+    let z = 0.0;
+    let (top, _, _) = terrain_at(x, z, seed);
+    (x + 0.5, f64::from(top) + 2.0, z + 0.5)
+}
+
+struct VolcanoGenerator {
+    seed: i64,
+    stone: u16,
+    basalt: u16,
+    blackstone: u16,
+    obsidian: u16,
+    magma: u16,
+    lava: u16,
+    ore: u16,
+}
+
+impl VolcanoGenerator {
+    fn new(seed: i64) -> Self {
+        let resolve = |name: &str, props: &[(&str, &str)]| -> u16 {
+            let props: Vec<(String, String)> = props
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect();
+            resolve_block_state(name, &props).unwrap_or(1)
+        };
+        let ore = current_blocks()
+            .into_iter()
+            .find(|b| b.id == "ruby_ore")
+            .map(|b| b.state_id)
+            .unwrap_or_else(|| resolve("minecraft:purpur_pillar", &[("axis", "y")]));
+        Self {
+            seed,
+            stone: resolve("minecraft:stone", &[]),
+            basalt: resolve("minecraft:basalt", &[("axis", "y")]),
+            blackstone: resolve("minecraft:blackstone", &[]),
+            obsidian: resolve("minecraft:obsidian", &[]),
+            magma: resolve("minecraft:magma_block", &[]),
+            lava: resolve("minecraft:lava", &[]),
+            ore,
+        }
+    }
+
+    fn top_block(&self, wx: i32, wz: i32, d: f64, in_cone: bool) -> u16 {
+        if in_cone && d < VOLCANO_CRATER {
+            return self.lava;
+        }
+        if in_cone {
+            return match hash2(wx, wz, self.seed ^ 91) % 100 {
+                0..=49 => self.basalt,
+                50..=84 => self.blackstone,
+                85..=92 => self.magma,
+                _ => self.obsidian,
+            };
+        }
+        match hash2(wx, wz, self.seed ^ 77) % 100 {
+            0..=54 => self.basalt,
+            55..=84 => self.blackstone,
+            85..=96 => self.stone,
+            _ => self.magma,
+        }
+    }
+}
+
+impl ChunkGenerator for VolcanoGenerator {
+    async fn generate_biomes(&self, chunk: ChunkBuffer) {
+        chunk.fill_biome(Biome::BasaltDeltas);
+    }
+
+    async fn generate_noise(&self, chunk: ChunkBuffer) {
+        let base_x = chunk.x() * 16;
+        let base_z = chunk.z() * 16;
+        let min_y = chunk.min_y();
+        for lx in 0..16u8 {
+            for lz in 0..16u8 {
+                let wx = base_x + i32::from(lx);
+                let wz = base_z + i32::from(lz);
+                let (top, d, in_cone) =
+                    terrain_at(f64::from(wx), f64::from(wz), self.seed);
+                chunk.fill_range(lx, min_y, top, lz, self.stone);
+                let surface = self.top_block(wx, wz, d, in_cone);
+                if in_cone && d < VOLCANO_CRATER {
+                    // Lac de lave dans le cratere, fond en obsidienne.
+                    let lava_top = top;
+                    let lava_bottom = top - 2;
+                    for y in lava_bottom..=lava_top {
+                        chunk.set_block(lx, y, lz, self.lava);
+                    }
+                    for y in (top - 6)..lava_bottom {
+                        chunk.set_block(lx, y, lz, self.obsidian);
+                    }
+                } else if in_cone {
+                    chunk.set_block(lx, top, lz, surface);
+                    chunk.set_block(lx, top - 1, lz, self.blackstone);
+                    chunk.set_block(lx, top - 2, lz, self.basalt);
+                } else {
+                    chunk.set_block(lx, top, lz, surface);
+                    chunk.set_block(lx, top - 1, lz, self.blackstone);
+                    chunk.set_block(lx, top - 2, lz, self.stone);
+                }
+                if top < min_y {
+                    continue;
+                }
+            }
+        }
+    }
+
+    async fn generate_features(&self, chunk: ChunkBuffer) {
+        let base_x = chunk.x() * 16;
+        let base_z = chunk.z() * 16;
+        for lx in 0..16u8 {
+            for lz in 0..16u8 {
+                let wx = base_x + i32::from(lx);
+                let wz = base_z + i32::from(lz);
+                let (top, d, in_cone) = terrain_at(f64::from(wx), f64::from(wz), self.seed);
+                if !in_cone || d < VOLCANO_CRATER + 1.0 {
+                    continue;
+                }
+                let low = top - 26;
+                let high = top - 2;
+                for y in low..=high {
+                    if chunk.get_block(lx, y, lz) != self.stone {
+                        continue;
+                    }
+                    if hash3(wx, y, wz, self.seed ^ 0x1234) % 48 == 0 {
+                        chunk.set_block(lx, y, lz, self.ore);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static VOLCANO_GENERATOR_ID: LazyLock<RwLock<Option<u32>>> = LazyLock::new(|| RwLock::new(None));
+
+async fn ensure_volcano_world(server: &Server) -> World {
+    let cfg = current_config();
+    let seed = cfg.volcano.seed;
+    let id = {
+        let mut guard = VOLCANO_GENERATOR_ID.write().unwrap();
+        match *guard {
+            Some(id) => id,
+            None => {
+                let id = register_chunk_generator(VolcanoGenerator::new(seed));
+                *guard = Some(id);
+                id
+            }
+        }
+    };
+    let world = server
+        .create_world_with_seed(cfg.volcano.world.clone(), Dimension::Overworld, Some(seed))
+        .await;
+    world.set_chunk_generator(id);
+    tracing::info!(
+        "CustomItems: monde '{}' pret (seed {}, generateur {})",
+        cfg.volcano.world,
+        seed,
+        id
+    );
+    world
+}
+
+/// `/custom volcano` : teleporte le joueur dans le monde volcanique.
+struct VolcanoCmd;
+
+impl CommandHandler for VolcanoCmd {
+    async fn handle(
+        &self,
+        sender: CommandSender,
+        server: Server,
+        _args: ConsumedArgs,
+    ) -> std::result::Result<i32, CommandError> {
+        let Some(player) = sender.as_player() else {
+            return Err(CommandError::CommandFailed(TextComponent::text(
+                "Commande joueur uniquement.",
+            )));
+        };
+        let world = ensure_volcano_world(&server).await;
+        let seed = current_config().volcano.seed;
+        let pos = volcano_spawn(seed);
+        player.teleport(pos, None, None, world).await;
+        player.send_system_message(
+            TextComponent::from_legacy_string("§aBienvenue dans le biome volcanique !"),
+            false,
+        );
+        Ok(1)
+    }
+}
+
 struct CustomItems;
 
 impl Plugin for CustomItems {
@@ -763,7 +1085,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.3.1".into(),
+            version: "0.4.0".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
@@ -809,12 +1131,14 @@ impl Plugin for CustomItems {
         );
         let list = CommandNode::literal("list").execute(List);
         let pack = CommandNode::literal("pack").execute(PackCmd);
+        let volcano = CommandNode::literal("volcano").execute(VolcanoCmd);
         let custom = Command::new(&["custom".to_string()], "Gere les items et blocs custom")
             .execute(OpenMenu)
             .then(give)
             .then(giveplayer)
             .then(list)
-            .then(pack);
+            .then(pack)
+            .then(volcano);
         context
             .register_command(custom, "customitems:command".to_string())
             .await;
@@ -855,6 +1179,7 @@ impl Plugin for CustomItems {
             EventPriority::Normal,
             true,
         );
+        let _ = ensure_volcano_world(&context.get_server()).await;
         tracing::info!("CustomItems: commande /custom et evenements enregistres");
         Ok(())
     }
