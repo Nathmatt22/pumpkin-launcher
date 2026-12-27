@@ -6,4 +6,4 @@ if [ "$(stat -c%s ./pumpkin 2>/dev/null)" != "244033264" ]; then
   curl -fsSL -o ./pumpkin "https://github.com/Nathmatt22/pumpkin-launcher/releases/download/pumpkin-0.3.1/pumpkin-X64-Linux" || exit 1
   chmod +x ./pumpkin
 fi
-exec ./pumpkin
+exec ./pumpkin --forceUpgrade
