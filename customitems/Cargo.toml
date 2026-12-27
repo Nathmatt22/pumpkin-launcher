@@ -1,0 +1,18 @@
+[package]
+name = "customitems"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pumpkin-plugin-api = "0.3.0+26.4-26.70"
+tracing = "0.1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+[profile.release]
+lto = true
+opt-level = "s"
+strip = true
