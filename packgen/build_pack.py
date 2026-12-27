@@ -243,18 +243,27 @@ def build_pack(cfg, out_path):
             os.path.join(custom, "items", block_id + ".json"),
             {"model": {"type": "minecraft:model", "model": f"custom:block/{block_id}"}},
         )
-        base = block.get("base", "minecraft:stonecutter").split(":")[-1]
+        base = block.get("base", "minecraft:furnace").split(":")[-1]
         facing = block.get("facing", "north")
         custom_facings.setdefault(base, {})[facing] = block_id
 
     for base, facings in custom_facings.items():
         variants = {}
-        for facing in ("north", "east", "south", "west"):
-            if facing in facings:
-                model = f"custom:block/{facings[facing]}"
-            else:
-                model = f"minecraft:block/{base}"
-            variants[f"facing={facing}"] = {"model": model}
+        if base == "furnace":
+            for lit in ("false", "true"):
+                for facing in ("north", "east", "south", "west"):
+                    if lit == "false" and facing in facings:
+                        model = f"custom:block/{facings[facing]}"
+                    else:
+                        model = "minecraft:block/furnace"
+                    variants[f"facing={facing},lit={lit}"] = {"model": model}
+        else:
+            for facing in ("north", "east", "south", "west"):
+                if facing in facings:
+                    model = f"custom:block/{facings[facing]}"
+                else:
+                    model = f"minecraft:block/{base}"
+                variants[f"facing={facing}"] = {"model": model}
         write_json(
             os.path.join(work, "assets", "minecraft", "blockstates", base + ".json"),
             {"variants": variants},

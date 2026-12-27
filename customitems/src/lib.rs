@@ -94,7 +94,7 @@ struct BlockConfig {
 }
 
 fn default_block_base() -> String {
-    "minecraft:stonecutter".to_string()
+    "minecraft:furnace".to_string()
 }
 
 fn default_facing() -> String {
@@ -149,13 +149,16 @@ fn current_blocks() -> Vec<ResolvedBlock> {
 fn resolve_blocks(cfg: &Config) -> Vec<ResolvedBlock> {
     let mut out = Vec::new();
     for block in &cfg.blocks {
-        let props = vec![("facing".to_string(), block.facing.clone())];
         let base_name = block
             .base
             .rsplit(':')
             .next()
             .unwrap_or(&block.base)
             .to_string();
+        let mut props = vec![("facing".to_string(), block.facing.clone())];
+        if base_name == "furnace" {
+            props.push(("lit".to_string(), "false".to_string()));
+        }
         match resolve_block_state(&block.base, &props) {
             Some(state_id) => {
                 tracing::info!(
@@ -267,10 +270,16 @@ fn custom_block_at(world: &World, pos: BlockPos) -> Option<ResolvedBlock> {
     let state = world.get_block_state(pos);
     let base_name = state.block_name.rsplit(':').next().unwrap_or(&state.block_name);
     let mut facing: Option<String> = None;
+    let mut lit_false = true;
     for (key, value) in &state.properties {
         if key == "facing" {
             facing = Some(value.clone());
+        } else if key == "lit" {
+            lit_false = value == "false";
         }
+    }
+    if !lit_false {
+        return None;
     }
     let facing = facing?;
     current_blocks()
@@ -754,7 +763,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.3.0".into(),
+            version: "0.3.1".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
