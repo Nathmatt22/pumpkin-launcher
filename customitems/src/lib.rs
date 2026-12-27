@@ -310,7 +310,7 @@ impl Plugin for CustomItems {
             authors: vec!["Nathmatt22".into()],
             description: "Items custom facon CraftEngine: config, resource pack, /custom give".into(),
             dependencies: Vec::new(),
-            permissions: Vec::new(),
+            permissions: vec!["fs.read.data".into()],
         }
     }
 
