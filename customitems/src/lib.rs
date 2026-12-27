@@ -832,6 +832,8 @@ fn value_noise(x: f64, z: f64, seed: i64) -> f64 {
 
 const VOLCANO_CELL: i32 = 224;
 const VOLCANO_CRATER: f64 = 5.5;
+/// Rayon (en blocs) de la zone volcanique autour de 0,0. Au-dela : biome plaine.
+const VOLCANO_BIOME_RADIUS: f64 = 768.0;
 
 /// Volcan le plus proche d'un point : (cx, cz, rayon, hauteur).
 fn nearest_volcano(wx: f64, wz: f64, seed: i64) -> (f64, f64, f64, f64) {
@@ -853,6 +855,10 @@ fn nearest_volcano(wx: f64, wz: f64, seed: i64) -> (f64, f64, f64, f64) {
                 let height = 30.0 + hash_f2(cx_cell, cz_cell, seed ^ 51) * 18.0;
                 (base_x + 112.0 + jx, base_z + 112.0 + jz, radius, height)
             };
+            // Les volcans restent dans la zone volcanique.
+            if (cx * cx + cz * cz).sqrt() > VOLCANO_BIOME_RADIUS - 40.0 {
+                continue;
+            }
             let d = ((wx - cx).powi(2) + (wz - cz).powi(2)).sqrt();
             if d < radius && best.is_none_or(|b| d < b.4) {
                 best = Some((cx, cz, radius, height, d));
@@ -865,11 +871,16 @@ fn nearest_volcano(wx: f64, wz: f64, seed: i64) -> (f64, f64, f64, f64) {
     }
 }
 
-/// Hauteur du terrain (sol + cone du volcan) et infos du volcan au point donne.
-fn terrain_at(wx: f64, wz: f64, seed: i64) -> (i32, f64, bool) {
+/// Infos du terrain a un point : hauteur, distance au volcan, dans un cone,
+/// dans la zone volcanique.
+fn terrain_at(wx: f64, wz: f64, seed: i64) -> (i32, f64, bool, bool) {
     let mut base = 64.0
         + value_noise(wx / 90.0, wz / 90.0, seed) * 5.0
         + value_noise(wx / 28.0, wz / 28.0, seed ^ 7) * 2.0;
+    let in_volcano = (wx * wx + wz * wz).sqrt() <= VOLCANO_BIOME_RADIUS;
+    if !in_volcano {
+        return (base.floor() as i32, 0.0, false, false);
+    }
     let (cx, cz, radius, height) = nearest_volcano(wx, wz, seed);
     let d = ((wx - cx).powi(2) + (wz - cz).powi(2)).sqrt();
     let mut in_cone = false;
@@ -881,14 +892,14 @@ fn terrain_at(wx: f64, wz: f64, seed: i64) -> (i32, f64, bool) {
         }
         base += cone.max(0.0);
     }
-    (base.floor() as i32, d, in_cone && radius > 0.0)
+    (base.floor() as i32, d, in_cone && radius > 0.0, true)
 }
 
 /// Point d'apparition sur le flanc du grand volcan (proche de 0,0).
 fn volcano_spawn(seed: i64) -> (f64, f64, f64) {
     let x = 74.0;
     let z = 0.0;
-    let (top, _, _) = terrain_at(x, z, seed);
+    let (top, _, _, _) = terrain_at(x, z, seed);
     (x + 0.5, f64::from(top) + 2.0, z + 0.5)
 }
 
@@ -901,6 +912,10 @@ struct VolcanoGenerator {
     magma: u16,
     lava: u16,
     ore: u16,
+    grass: u16,
+    dirt: u16,
+    oak_log: u16,
+    oak_leaves: u16,
 }
 
 impl VolcanoGenerator {
@@ -926,6 +941,13 @@ impl VolcanoGenerator {
             magma: resolve("minecraft:magma_block", &[]),
             lava: resolve("minecraft:lava", &[]),
             ore,
+            grass: resolve("minecraft:grass_block", &[("snowy", "false")]),
+            dirt: resolve("minecraft:dirt", &[]),
+            oak_log: resolve("minecraft:oak_log", &[("axis", "y")]),
+            oak_leaves: resolve(
+                "minecraft:oak_leaves",
+                &[("distance", "7"), ("persistent", "true"), ("waterlogged", "false")],
+            ),
         }
     }
 
@@ -952,7 +974,39 @@ impl VolcanoGenerator {
 
 impl ChunkGenerator for VolcanoGenerator {
     async fn generate_biomes(&self, chunk: ChunkBuffer) {
-        chunk.fill_biome(Biome::BasaltDeltas);
+        let base_x = f64::from(chunk.x() * 16);
+        let base_z = f64::from(chunk.z() * 16);
+        let dist_min = (base_x * base_x + base_z * base_z).sqrt();
+        let far_x = base_x + 16.0;
+        let far_z = base_z + 16.0;
+        let dist_max = (far_x * far_x + far_z * far_z).sqrt();
+        if dist_max <= VOLCANO_BIOME_RADIUS {
+            chunk.fill_biome(Biome::BasaltDeltas);
+            return;
+        }
+        if dist_min > VOLCANO_BIOME_RADIUS {
+            chunk.fill_biome(Biome::Plains);
+            return;
+        }
+        // Chunk a cheval sur la limite : biome par cellule 4x4x4.
+        let min_y = chunk.min_y();
+        let max_y = min_y + chunk.height() as i32;
+        for lx in (0..16u8).step_by(4) {
+            for lz in (0..16u8).step_by(4) {
+                let wx = base_x + f64::from(lx) + 2.0;
+                let wz = base_z + f64::from(lz) + 2.0;
+                let biome = if (wx * wx + wz * wz).sqrt() <= VOLCANO_BIOME_RADIUS {
+                    Biome::BasaltDeltas
+                } else {
+                    Biome::Plains
+                };
+                let mut y = min_y;
+                while y < max_y {
+                    chunk.set_biome(lx, y, lz, biome);
+                    y += 4;
+                }
+            }
+        }
     }
 
     async fn generate_noise(&self, chunk: ChunkBuffer) {
@@ -963,9 +1017,17 @@ impl ChunkGenerator for VolcanoGenerator {
             for lz in 0..16u8 {
                 let wx = base_x + i32::from(lx);
                 let wz = base_z + i32::from(lz);
-                let (top, d, in_cone) =
+                let (top, d, in_cone, in_volcano) =
                     terrain_at(f64::from(wx), f64::from(wz), self.seed);
                 chunk.fill_range(lx, min_y, top, lz, self.stone);
+                if !in_volcano {
+                    // Plaine normale : herbe + terre.
+                    chunk.set_block(lx, top, lz, self.grass);
+                    chunk.set_block(lx, top - 1, lz, self.dirt);
+                    chunk.set_block(lx, top - 2, lz, self.dirt);
+                    chunk.set_block(lx, top - 3, lz, self.dirt);
+                    continue;
+                }
                 let surface = self.top_block(wx, wz, d, in_cone);
                 if in_cone && d < VOLCANO_CRATER {
                     // Lac de lave dans le cratere, fond en obsidienne.
@@ -986,9 +1048,6 @@ impl ChunkGenerator for VolcanoGenerator {
                     chunk.set_block(lx, top - 1, lz, self.blackstone);
                     chunk.set_block(lx, top - 2, lz, self.stone);
                 }
-                if top < min_y {
-                    continue;
-                }
             }
         }
     }
@@ -996,11 +1055,17 @@ impl ChunkGenerator for VolcanoGenerator {
     async fn generate_features(&self, chunk: ChunkBuffer) {
         let base_x = chunk.x() * 16;
         let base_z = chunk.z() * 16;
+        let mut tree_lx: Vec<u8> = Vec::new();
+        let mut tree_lz: Vec<u8> = Vec::new();
         for lx in 0..16u8 {
             for lz in 0..16u8 {
                 let wx = base_x + i32::from(lx);
                 let wz = base_z + i32::from(lz);
-                let (top, d, in_cone) = terrain_at(f64::from(wx), f64::from(wz), self.seed);
+                let (top, d, in_cone, in_volcano) =
+                    terrain_at(f64::from(wx), f64::from(wz), self.seed);
+                if !in_volcano {
+                    continue;
+                }
                 if !in_cone || d < VOLCANO_CRATER + 1.0 {
                     continue;
                 }
@@ -1015,6 +1080,47 @@ impl ChunkGenerator for VolcanoGenerator {
                     }
                 }
             }
+        }
+        // Arbres dans la plaine (hors zone volcanique).
+        let tree_count = hash2(chunk.x(), chunk.z(), self.seed ^ 0x5555) % 3;
+        for i in 0..tree_count {
+            let lx = (hash2(chunk.x().wrapping_mul(31).wrapping_add(i as i32), chunk.z(), self.seed ^ 0x81)
+                % 14) as u8
+                + 1;
+            let lz = (hash2(chunk.x(), chunk.z().wrapping_mul(17).wrapping_add(i as i32), self.seed ^ 0x93)
+                % 14) as u8
+                + 1;
+            let wx = base_x + i32::from(lx);
+            let wz = base_z + i32::from(lz);
+            let (top, _, _, in_volcano) = terrain_at(f64::from(wx), f64::from(wz), self.seed);
+            if in_volcano {
+                continue;
+            }
+            let trunk = 4 + (hash2(wx, wz, self.seed ^ 0x77) % 2) as i32;
+            let crown = top + trunk;
+            for y in (top + 1)..=crown {
+                chunk.set_block(lx, y, lz, self.oak_log);
+            }
+            for dy in -1i32..=1 {
+                let radius: i32 = if dy == 1 { 1 } else { 2 };
+                for dx in -radius..=radius {
+                    for dz in -radius..=radius {
+                        if dx.abs() == radius && dz.abs() == radius && dy != 0 {
+                            continue;
+                        }
+                        let x = i32::from(lx) + dx;
+                        let z = i32::from(lz) + dz;
+                        if !(0..16).contains(&x) || !(0..16).contains(&z) {
+                            continue;
+                        }
+                        let y = crown + dy;
+                        if chunk.get_block(x as u8, y, z as u8) == 0 {
+                            chunk.set_block(x as u8, y, z as u8, self.oak_leaves);
+                        }
+                    }
+                }
+            }
+            let _ = (&mut tree_lx, &mut tree_lz);
         }
     }
 }
@@ -1085,7 +1191,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.4.0".into(),
+            version: "0.4.1".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
