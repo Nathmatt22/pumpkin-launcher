@@ -153,23 +153,75 @@ async fn build_item(item: &ItemConfig) -> ItemStack {
     stack
 }
 
-/// `/custom give <joueur> <item>`
-struct Give;
-
-impl Give {
-    fn arg_text(value: &Arg) -> Option<String> {
-        match value {
-            Arg::Simple(s) | Arg::Msg(s) => Some(s.clone()),
-            _ => None,
-        }
+fn arg_text(value: &Arg) -> Option<String> {
+    match value {
+        Arg::Simple(s) | Arg::Msg(s) => Some(s.clone()),
+        _ => None,
     }
 }
 
-impl pumpkin_plugin_api::commands::CommandHandler for Give {
+async fn give_to_players(
+    sender: &CommandSender,
+    players: Vec<Player>,
+    item_id: &str,
+) -> std::result::Result<i32, CommandError> {
+    let cfg = current_config();
+    let Some(item) = cfg.items.iter().find(|i| i.id.eq_ignore_ascii_case(item_id)) else {
+        let ids: Vec<String> = cfg.items.iter().map(|i| i.id.clone()).collect();
+        return Err(CommandError::CommandFailed(TextComponent::from_legacy_string(
+            &format!(
+                "§cItem inconnu: {item_id}. Items: {}. Pour un autre joueur: /custom giveplayer <joueur> <item>",
+                ids.join(", ")
+            ),
+        )));
+    };
+    let stack = build_item(item).await;
+    for player in players {
+        let leftover = player.get_inventory().give_item(stack.clone().await, true).await;
+        if leftover.is_some() {
+            sender.send_system_message(TextComponent::from_legacy_string(&format!(
+                "§eInventaire plein pour {}",
+                player.get_name()
+            )));
+        } else {
+            sender.send_system_message(TextComponent::from_legacy_string(&format!(
+                "§aDonne {} a {}",
+                item.id,
+                player.get_name()
+            )));
+        }
+    }
+    Ok(1)
+}
+
+/// `/custom give <item>` : se donne l'item a soi-meme
+struct GiveSelf;
+
+impl pumpkin_plugin_api::commands::CommandHandler for GiveSelf {
     async fn handle(
         &self,
         sender: CommandSender,
-        server: Server,
+        _server: Server,
+        args: ConsumedArgs,
+    ) -> std::result::Result<i32, CommandError> {
+        let Some(player) = sender.as_player() else {
+            return Err(CommandError::CommandFailed(TextComponent::text(
+                "Console: utilise /custom giveplayer <joueur> <item>",
+            )));
+        };
+        let item_id = arg_text(&args.get_value("item")).unwrap_or_default();
+        give_to_players(&sender, vec![player], &item_id).await
+    }
+}
+
+/// `/custom giveplayer <joueur> <item>` : donne l'item a un joueur (op/console)
+struct GivePlayer;
+
+impl pumpkin_plugin_api::commands::CommandHandler for GivePlayer {
+    async fn handle(
+        &self,
+        sender: CommandSender,
+        _server: Server,
         args: ConsumedArgs,
     ) -> std::result::Result<i32, CommandError> {
         let players = match args.get_value("player") {
@@ -180,31 +232,37 @@ impl pumpkin_plugin_api::commands::CommandHandler for Give {
                 )));
             }
         };
-        let item_id = Self::arg_text(&args.get_value("item")).unwrap_or_default();
+        let item_id = arg_text(&args.get_value("item")).unwrap_or_default();
+        give_to_players(&sender, players, &item_id).await
+    }
+}
+
+/// Complete les ids d'items dans les commandes
+struct ItemSuggest;
+
+impl pumpkin_plugin_api::commands::CommandSuggestionHandler for ItemSuggest {
+    async fn suggest(
+        &self,
+        _sender: CommandSender,
+        _server: Server,
+        request: pumpkin_plugin_api::command::SuggestionRequest,
+    ) -> pumpkin_plugin_api::command::CommandSuggestions {
+        let prefix = request.remaining.to_lowercase();
         let cfg = current_config();
-        let Some(item) = cfg.items.iter().find(|i| i.id.eq_ignore_ascii_case(&item_id)) else {
-            let ids: Vec<String> = cfg.items.iter().map(|i| i.id.clone()).collect();
-            return Err(CommandError::CommandFailed(TextComponent::from_legacy_string(
-                &format!("§cItem inconnu: {item_id}. Items: {}", ids.join(", ")),
-            )));
-        };
-        let stack = build_item(item).await;
-        for player in players {
-            let leftover = player.get_inventory().give_item(stack.clone().await, true).await;
-            if leftover.is_some() {
-                sender.send_system_message(TextComponent::from_legacy_string(&format!(
-                    "§eInventaire plein pour {}",
-                    player.get_name()
-                )));
-            } else {
-                sender.send_system_message(TextComponent::from_legacy_string(&format!(
-                    "§aDonne {} a {}",
-                    item.id,
-                    player.get_name()
-                )));
-            }
+        let values = cfg
+            .items
+            .iter()
+            .filter(|i| i.id.to_lowercase().starts_with(&prefix))
+            .map(|i| pumpkin_plugin_api::command::CommandSuggestion {
+                value: i.id.clone(),
+                tooltip: Some(TextComponent::text(&i.name)),
+            })
+            .collect();
+        pumpkin_plugin_api::command::CommandSuggestions {
+            start: request.start,
+            length: request.remaining.len() as u32,
+            values,
         }
-        Ok(1)
     }
 }
 
@@ -290,15 +348,22 @@ impl Plugin for CustomItems {
         let _ = context.register_permission(&permission);
 
         let give = CommandNode::literal("give").then(
+            CommandNode::argument("item", &ArgumentType::String(StringType::SingleWord))
+                .suggest(ItemSuggest)
+                .execute(GiveSelf),
+        );
+        let giveplayer = CommandNode::literal("giveplayer").then(
             CommandNode::argument("player", &ArgumentType::Players).then(
                 CommandNode::argument("item", &ArgumentType::String(StringType::SingleWord))
-                    .execute(Give),
+                    .suggest(ItemSuggest)
+                    .execute(GivePlayer),
             ),
         );
         let list = CommandNode::literal("list").execute(List);
         let pack = CommandNode::literal("pack").execute(PackCmd);
         let custom = Command::new(&["custom".to_string()], "Gere les items custom")
             .then(give)
+            .then(giveplayer)
             .then(list)
             .then(pack);
         context
