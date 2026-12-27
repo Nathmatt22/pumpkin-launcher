@@ -4,7 +4,7 @@
 
 [pack]
 # URL publique du zip genere (doit etre accessible par les joueurs)
-url = "https://raw.githubusercontent.com/Nathmatt22/pumpkin-launcher/main/resourcepack/customitems.zip"
+url = "https://raw.githubusercontent.com/Nathmatt22/pumpkin-launcher/b73d1a2/resourcepack/customitems.zip"
 # SHA1 du zip (rempli par packgen/build_pack.py)
 sha1 = "00a944af532e4bdade02c27236aa05d39260b465"
 forced = false
