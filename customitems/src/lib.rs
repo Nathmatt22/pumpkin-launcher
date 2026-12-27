@@ -15,13 +15,15 @@ use pumpkin_plugin_api::{
     commands::{CommandHandler, CommandSuggestionHandler},
     events::{
         BlockBreakEvent, BlockPlaceEvent, BlockRedstoneEvent, EventHandler, EventRef,
-        InventoryClickEvent, InventoryCloseEvent, PlayerInteractEvent, PlayerJoinEvent,
+        InventoryClickEvent, InventoryCloseEvent, NotePlayEvent, PlayerInteractEvent,
+        PlayerJoinEvent,
     },
     host::{
         command::{
             Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender,
             CommandSuggestion, CommandSuggestions, ConsumedArgs, StringType, SuggestionRequest,
         },
+        common::GameMode,
         event::InteractAction,
         gui::Gui,
         permission::{Permission, PermissionDefault, PermissionLevel},
@@ -563,14 +565,16 @@ impl EventHandler<BlockPlaceEvent> for OnBlockPlace {
             return;
         };
         let _ = event.update(|e| e.cancelled = true);
-        // Consomme l'item place
-        let inventory = player.get_inventory();
-        let count = stack.get_count().await;
-        if count <= 1 {
-            inventory.set_main_hand(None).await;
-        } else {
-            stack.set_count(count - 1).await;
-            inventory.set_main_hand(Some(stack)).await;
+        // En survie on consomme l'item place, en creatif on le garde (comme un vrai bloc)
+        if !matches!(player.get_gamemode(), GameMode::Creative) {
+            let inventory = player.get_inventory();
+            let count = stack.get_count().await;
+            if count <= 1 {
+                inventory.set_main_hand(None).await;
+            } else {
+                stack.set_count(count - 1).await;
+                inventory.set_main_hand(Some(stack)).await;
+            }
         }
         let flags = BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS;
         player
@@ -595,7 +599,10 @@ impl EventHandler<BlockBreakEvent> for OnBlockBreak {
         };
         let _ = event.update(|e| e.should_drop = false);
         if let Some(player) = ev.player {
-            if let Some(stack) = build_by_id(&block.id).await {
+            // En creatif, casser un bloc ne donne pas d'item (comme un vrai bloc)
+            if !matches!(player.get_gamemode(), GameMode::Creative)
+                && let Some(stack) = build_by_id(&block.id).await
+            {
                 let _ = player.get_inventory().give_item(stack, true).await;
             }
             tracing::info!("Bloc custom {} casse par {}", block.id, player.get_name());
@@ -638,6 +645,24 @@ impl EventHandler<BlockRedstoneEvent> for OnRedstone {
     }
 }
 
+/// Empeche le son de note_block (clic gauche / droit) sur un bloc custom.
+struct OnNotePlay;
+
+impl EventHandler<NotePlayEvent> for OnNotePlay {
+    async fn handle(&self, server: Server, event: EventRef<'_, NotePlayEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        for world in server.get_all_worlds() {
+            let state = world.get_block_state_id(ev.block_pos);
+            if block_for_state(state).is_some() {
+                let _ = event.update(|e| e.cancelled = true);
+                return;
+            }
+        }
+    }
+}
+
 struct CustomItems;
 
 impl Plugin for CustomItems {
@@ -648,7 +673,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.2.0".into(),
+            version: "0.2.1".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
@@ -735,6 +760,11 @@ impl Plugin for CustomItems {
         );
         context.register_event_handler::<BlockRedstoneEvent, _>(
             OnRedstone,
+            EventPriority::Normal,
+            true,
+        );
+        context.register_event_handler::<NotePlayEvent, _>(
+            OnNotePlay,
             EventPriority::Normal,
             true,
         );
