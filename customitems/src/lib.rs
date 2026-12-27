@@ -93,27 +93,8 @@ const PACK_UUID: Uuid = Uuid {
     low: 0x656d_7342_6167_0001,
 };
 
-fn load_config(data_folder: &str) -> Config {
-    let path = std::path::Path::new(data_folder).join("customitems.toml");
-    match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            let cfg = Config::parse(&text);
-            tracing::info!(
-                "Config chargee depuis {} ({} items)",
-                path.display(),
-                cfg.items.len()
-            );
-            cfg
-        }
-        Err(err) => {
-            tracing::warn!(
-                "Impossible de lire {} ({err}); utilisation de la config embarquee ({} items)",
-                path.display(),
-                Config::parse(DEFAULT_CONFIG).items.len()
-            );
-            Config::parse(DEFAULT_CONFIG)
-        }
-    }
+fn load_config() -> Config {
+    Config::parse(DEFAULT_CONFIG)
 }
 
 fn current_config() -> Config {
@@ -271,31 +252,6 @@ impl pumpkin_plugin_api::commands::CommandHandler for PackCmd {
     }
 }
 
-/// `/custom reload`
-struct Reload;
-
-impl pumpkin_plugin_api::commands::CommandHandler for Reload {
-    async fn handle(
-        &self,
-        sender: CommandSender,
-        _server: Server,
-        _args: ConsumedArgs,
-    ) -> std::result::Result<i32, CommandError> {
-        let folder = DATA_FOLDER.get().map(String::as_str).unwrap_or("");
-        let cfg = load_config(folder);
-        let count = cfg.items.len();
-        if let Ok(mut guard) = CONFIG.write() {
-            *guard = cfg;
-        }
-        sender.send_system_message(TextComponent::from_legacy_string(&format!(
-            "§aConfig rechargee ({count} items)"
-        )));
-        Ok(1)
-    }
-}
-
-static DATA_FOLDER: LazyLock<std::sync::OnceLock<String>> = LazyLock::new(std::sync::OnceLock::new);
-
 struct CustomItems;
 
 impl Plugin for CustomItems {
@@ -310,15 +266,12 @@ impl Plugin for CustomItems {
             authors: vec!["Nathmatt22".into()],
             description: "Items custom facon CraftEngine: config, resource pack, /custom give".into(),
             dependencies: Vec::new(),
-            permissions: vec!["fs.read.data".into()],
+            permissions: Vec::new(),
         }
     }
 
     async fn on_load(&self, context: Context) -> Result<()> {
-        let folder = context.get_data_folder();
-        tracing::info!("CustomItems: dossier de donnees = {folder}");
-        let _ = DATA_FOLDER.get_or_init(|| folder.clone());
-        let cfg = load_config(&folder);
+        let cfg = load_config();
         tracing::info!(
             "CustomItems charge: {} items, pack url = '{}'",
             cfg.items.len(),
@@ -344,12 +297,10 @@ impl Plugin for CustomItems {
         );
         let list = CommandNode::literal("list").execute(List);
         let pack = CommandNode::literal("pack").execute(PackCmd);
-        let reload = CommandNode::literal("reload").execute(Reload);
         let custom = Command::new(&["custom".to_string()], "Gere les items custom")
             .then(give)
             .then(list)
-            .then(pack)
-            .then(reload);
+            .then(pack);
         context
             .register_command(custom, "customitems.command".to_string())
             .await;
