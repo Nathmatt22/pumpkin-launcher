@@ -31,7 +31,7 @@ use pumpkin_plugin_api::{
         player::{JavaResourcePack, Player},
         uuid::Uuid,
         biomes::Biome,
-        server::Dimension,
+        server::{CustomBiomeConfig, Dimension},
         world::{
             BlockDirection, BlockFlags, BlockPos, World, get_block_by_name, resolve_block_state,
         },
@@ -111,6 +111,12 @@ struct VolcanoConfig {
     world: String,
     #[serde(default = "default_volcano_seed")]
     seed: i64,
+    #[serde(default = "default_volcano_biome")]
+    biome: String,
+}
+
+fn default_volcano_biome() -> String {
+    "customitems:volcano".to_string()
 }
 
 fn default_volcano_world() -> String {
@@ -126,6 +132,7 @@ impl Default for VolcanoConfig {
         Self {
             world: default_volcano_world(),
             seed: default_volcano_seed(),
+            biome: default_volcano_biome(),
         }
     }
 }
@@ -1125,6 +1132,35 @@ impl ChunkGenerator for VolcanoGenerator {
     }
 }
 
+/// Enregistre le biome custom aupres du serveur (ID + couleurs envoyes aux clients).
+/// Doit etre fait avant la connexion du premier joueur.
+fn register_volcano_biome(server: &Server, biome_id: &str) {
+    let biome = CustomBiomeConfig {
+        id: biome_id.to_string(),
+        has_precipitation: false,
+        temperature: 2.0,
+        downfall: 0.0,
+        sky_color: 0x2b1512,
+        fog_color: Some(0x5a2a18),
+        water_color: 0xd94a12,
+        water_fog_color: Some(0x7a2a12),
+        grass_color: None,
+        foliage_color: None,
+    };
+    match server.register_custom_biome(&biome) {
+        Ok(raw_id) => tracing::info!(
+            "CustomItems: biome custom '{}' enregistre (id reseau {})",
+            biome_id,
+            raw_id
+        ),
+        Err(err) => tracing::warn!(
+            "CustomItems: impossible d'enregistrer le biome '{}': {}",
+            biome_id,
+            err
+        ),
+    }
+}
+
 static VOLCANO_GENERATOR_ID: LazyLock<RwLock<Option<u32>>> = LazyLock::new(|| RwLock::new(None));
 
 async fn ensure_volcano_world(server: &Server) -> World {
@@ -1191,7 +1227,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.4.1".into(),
+            version: "0.5.0".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
@@ -1285,7 +1321,9 @@ impl Plugin for CustomItems {
             EventPriority::Normal,
             true,
         );
-        let _ = ensure_volcano_world(&context.get_server()).await;
+        let server = context.get_server();
+        register_volcano_biome(&server, &current_config().volcano.biome);
+        let _ = ensure_volcano_world(&server).await;
         tracing::info!("CustomItems: commande /custom et evenements enregistres");
         Ok(())
     }
