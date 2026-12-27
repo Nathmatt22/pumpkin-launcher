@@ -89,17 +89,16 @@ struct BlockConfig {
     name: String,
     #[serde(default)]
     lore: Vec<String>,
-    #[serde(default = "default_instrument")]
-    instrument: String,
-    note: u8,
+    #[serde(default = "default_facing")]
+    facing: String,
 }
 
 fn default_block_base() -> String {
-    "minecraft:note_block".to_string()
+    "minecraft:stonecutter".to_string()
 }
 
-fn default_instrument() -> String {
-    "harp".to_string()
+fn default_facing() -> String {
+    "north".to_string()
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -123,15 +122,13 @@ impl Config {
 
 static CONFIG: LazyLock<RwLock<Config>> = LazyLock::new(|| RwLock::new(Config::parse(DEFAULT_CONFIG)));
 
-/// Bloc custom résolu : son état de note_block (state id) et ses infos.
+/// Bloc custom résolu : état du bloc de base (ex: stonecutter[facing=north]).
 #[derive(Clone, Debug)]
 struct ResolvedBlock {
     id: String,
-    base: String,
-    name: String,
-    lore: Vec<String>,
     state_id: u16,
-    note: u8,
+    base_name: String,
+    facing: String,
 }
 
 static BLOCKS: LazyLock<RwLock<Vec<ResolvedBlock>>> = LazyLock::new(|| RwLock::new(Vec::new()));
@@ -151,46 +148,41 @@ fn current_blocks() -> Vec<ResolvedBlock> {
 
 fn resolve_blocks(cfg: &Config) -> Vec<ResolvedBlock> {
     let mut out = Vec::new();
-    for (index, block) in cfg.blocks.iter().enumerate() {
-        let props = vec![
-            ("instrument".to_string(), block.instrument.clone()),
-            ("note".to_string(), block.note.to_string()),
-            ("powered".to_string(), "false".to_string()),
-        ];
-        match resolve_block_state("minecraft:note_block", &props) {
+    for block in &cfg.blocks {
+        let props = vec![("facing".to_string(), block.facing.clone())];
+        let base_name = block
+            .base
+            .rsplit(':')
+            .next()
+            .unwrap_or(&block.base)
+            .to_string();
+        match resolve_block_state(&block.base, &props) {
             Some(state_id) => {
                 tracing::info!(
-                    "CustomItems: bloc {} -> note_block[instrument={},note={}] state={}",
+                    "CustomItems: bloc {} -> {}[facing={}] state={}",
                     block.id,
-                    block.instrument,
-                    block.note,
+                    base_name,
+                    block.facing,
                     state_id
                 );
                 out.push(ResolvedBlock {
                     id: block.id.clone(),
-                    base: block.base.clone(),
-                    name: block.name.clone(),
-                    lore: block.lore.clone(),
                     state_id,
-                    note: block.note,
+                    base_name,
+                    facing: block.facing.clone(),
                 });
             }
             None => {
                 tracing::warn!(
-                    "CustomItems: etat note_block introuvable pour {} (instrument={}, note={}, index={})",
+                    "CustomItems: etat introuvable pour {} ({}[facing={}])",
                     block.id,
-                    block.instrument,
-                    block.note,
-                    index
+                    block.base,
+                    block.facing
                 );
             }
         }
     }
     out
-}
-
-fn base64_note_ok(config: &Config) -> bool {
-    config.blocks.len() <= 15
 }
 
 async fn send_pack(player: &Player) {
@@ -270,29 +262,20 @@ fn all_ids() -> Vec<String> {
     ids
 }
 
-/// Retourne le bloc custom present a `pos`, d'apres la note du note_block.
-///
-/// Le note_block recalcule son instrument quand un voisin change : on ne peut
-/// donc pas se fier a l'id d'etat exact, seulement a la note (unique par bloc).
+/// Retourne le bloc custom present a `pos` : meme bloc de base et meme facing.
 fn custom_block_at(world: &World, pos: BlockPos) -> Option<ResolvedBlock> {
     let state = world.get_block_state(pos);
-    if state.block_name.rsplit(':').next() != Some("note_block") {
-        return None;
-    }
-    let mut note: Option<u8> = None;
-    let mut powered = false;
+    let base_name = state.block_name.rsplit(':').next().unwrap_or(&state.block_name);
+    let mut facing: Option<String> = None;
     for (key, value) in &state.properties {
-        if key == "note" {
-            note = value.parse().ok();
-        } else if key == "powered" {
-            powered = value == "true";
+        if key == "facing" {
+            facing = Some(value.clone());
         }
     }
-    if powered {
-        return None;
-    }
-    let note = note?;
-    current_blocks().into_iter().find(|b| b.note == note)
+    let facing = facing?;
+    current_blocks()
+        .into_iter()
+        .find(|b| b.base_name == base_name && b.facing == facing)
 }
 
 fn block_for_item_model(model: &str) -> Option<ResolvedBlock> {
@@ -590,7 +573,7 @@ impl EventHandler<BlockPlaceEvent> for OnBlockPlace {
             return;
         };
         let _ = event.update(|e| e.cancelled = true);
-        // Place l'etat custom et corrige tout de suite le client (evite l'affichage note_block)
+        // Place l'etat custom et corrige tout de suite le client
         let flags = BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS;
         player
             .get_world()
@@ -612,7 +595,8 @@ impl EventHandler<BlockPlaceEvent> for OnBlockPlace {
     }
 }
 
-/// Casse d'un bloc custom : pas de drop vanilla, on redonne l'item custom.
+/// Casse d'un bloc custom : pas de drop vanilla, on fait tomber l'item custom
+/// au sol (seulement avec une pioche, et pas en creatif).
 struct OnBlockBreak;
 
 impl EventHandler<BlockBreakEvent> for OnBlockBreak {
@@ -624,19 +608,44 @@ impl EventHandler<BlockBreakEvent> for OnBlockBreak {
             return;
         };
         let _ = event.update(|e| e.should_drop = false);
-        if let Some(player) = ev.player {
-            // En creatif, casser un bloc ne donne pas d'item (comme un vrai bloc)
-            if !matches!(player.get_gamemode(), GameMode::Creative)
-                && let Some(stack) = build_by_id(&block.id).await
-            {
-                let _ = player.get_inventory().give_item(stack, true).await;
-            }
-            tracing::info!("Bloc custom {} casse par {}", block.id, player.get_name());
+
+        let creative = ev
+            .player
+            .as_ref()
+            .is_some_and(|p| matches!(p.get_gamemode(), GameMode::Creative));
+        if creative {
+            return;
         }
+        if let Some(player) = ev.player.as_ref() {
+            let has_pickaxe = match player.get_inventory().get_main_hand() {
+                Some(stack) => stack.has_tag("minecraft:pickaxes".to_string()).await,
+                None => false,
+            };
+            if !has_pickaxe {
+                tracing::info!(
+                    "Bloc custom {} casse sans pioche par {} : pas de drop",
+                    block.id,
+                    player.get_name()
+                );
+                return;
+            }
+        }
+        if let Some(stack) = build_by_id(&block.id).await {
+            let drop_pos = (
+                f64::from(ev.block_pos.x) + 0.5,
+                f64::from(ev.block_pos.y) + 0.5,
+                f64::from(ev.block_pos.z) + 0.5,
+            );
+            let drop_uuid = pumpkin_plugin_api::host::uuid::generate();
+            ev.target_world
+                .spawn_item_with_uuid(drop_pos, stack, drop_uuid, 0.0, 0.0)
+                .await;
+        }
+        tracing::info!("Bloc custom {} casse (drop au sol)", block.id);
     }
 }
 
-/// Clic droit sur un bloc custom : empeche le changement de note (et le son),
+/// Clic droit sur un bloc custom : empeche l'interaction du bloc de base
 /// et place le bloc tenu contre lui si c'est un bloc placable.
 struct OnInteract;
 
@@ -656,7 +665,7 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
         if custom_block_at(&world, clicked).is_none() {
             return;
         }
-        // Toujours annuler : le note_block ne doit ni changer de note ni jouer de son.
+        // Toujours annuler : le bloc custom ne doit pas ouvrir d'interface.
         let _ = event.update(|e| e.cancelled = true);
 
         let Some(face) = ev.clicked_face else {
@@ -745,7 +754,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.2.4".into(),
+            version: "0.3.0".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
@@ -762,9 +771,6 @@ impl Plugin for CustomItems {
             blocks.len(),
             cfg.pack.url
         );
-        if !base64_note_ok(&cfg) {
-            tracing::warn!("CustomItems: plus de 15 blocs custom, seuls les 15 premiers seront utilisables");
-        }
         if let Ok(mut guard) = CONFIG.write() {
             *guard = cfg;
         }

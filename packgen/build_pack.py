@@ -17,6 +17,7 @@ Produit:
 import hashlib
 import json
 import os
+import shutil
 import struct
 import sys
 import zipfile
@@ -184,6 +185,7 @@ def write_json(path, data):
 
 def build_pack(cfg, out_path):
     work = os.path.join(os.path.dirname(out_path), "_build")
+    shutil.rmtree(work, ignore_errors=True)
     custom = os.path.join(work, "assets", "custom")
     for sub in ("items", "models/item", "models/block", "textures/item", "textures/block"):
         os.makedirs(os.path.join(custom, sub), exist_ok=True)
@@ -219,9 +221,9 @@ def build_pack(cfg, out_path):
             },
         )
 
-    # ---- blocs customs (etats de note_block)
-    # cle note -> id du bloc custom (la note est unique par bloc)
-    custom_states = {}
+    # ---- blocs customs (etats d'un bloc de base, ex: stonecutter)
+    # base -> { facing -> id du bloc custom }
+    custom_facings = {}
     for block in cfg["blocks"]:
         block_id = block["id"]
         rgb = hex_to_rgb(block.get("color"))
@@ -241,24 +243,20 @@ def build_pack(cfg, out_path):
             os.path.join(custom, "items", block_id + ".json"),
             {"model": {"type": "minecraft:model", "model": f"custom:block/{block_id}"}},
         )
-        note = int(block.get("note", 0))
-        # Le note_block recalcule son instrument selon les blocs voisins :
-        # on associe donc la note custom a TOUS les instruments.
-        custom_states[note] = block_id
+        base = block.get("base", "minecraft:stonecutter").split(":")[-1]
+        facing = block.get("facing", "north")
+        custom_facings.setdefault(base, {})[facing] = block_id
 
-    if cfg["blocks"]:
+    for base, facings in custom_facings.items():
         variants = {}
-        for instrument in NOTE_INSTRUMENTS:
-            for note in range(25):
-                for powered in ("false", "true"):
-                    key = f"instrument={instrument},note={note},powered={powered}"
-                    if powered == "false" and note in custom_states:
-                        model = f"custom:block/{custom_states[note]}"
-                    else:
-                        model = "minecraft:block/note_block"
-                    variants[key] = {"model": model}
+        for facing in ("north", "east", "south", "west"):
+            if facing in facings:
+                model = f"custom:block/{facings[facing]}"
+            else:
+                model = f"minecraft:block/{base}"
+            variants[f"facing={facing}"] = {"model": model}
         write_json(
-            os.path.join(work, "assets", "minecraft", "blockstates", "note_block.json"),
+            os.path.join(work, "assets", "minecraft", "blockstates", base + ".json"),
             {"variants": variants},
         )
 

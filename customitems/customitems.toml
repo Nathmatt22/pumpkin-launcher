@@ -6,7 +6,7 @@
 # URL publique du zip genere (doit etre accessible par les joueurs)
 url = "https://raw.githubusercontent.com/Nathmatt22/pumpkin-launcher/main/resourcepack/customitems.zip"
 # SHA1 du zip (rempli par packgen/build_pack.py)
-sha1 = "596c0d7738923c618cc9ee296def923c6d2731ec"
+sha1 = "dc9ba1b84cc92876c240ee887d86b867c4c17a70"
 forced = false
 prompt = "Serveur 26.4 - packs custom"
 
@@ -32,22 +32,21 @@ name = "Saphir"
 color = "#2f6bff"
 
 # --------------------------------------------------------------- blocs
-# Les blocs custom utilisent un note_block avec une note unique (10..24 max)
-# et un instrument donne. Le resource pack remplace le rendu de cet etat.
+# Les blocs custom utilisent un bloc de base en pierre (stonecutter) :
+# durete 3.5, minable uniquement a la pioche (sinon aucun drop).
+# Chaque bloc custom prend une orientation (facing) unique sur ce bloc de base.
 [[blocks]]
 id = "ruby_block"
-base = "minecraft:note_block"
+base = "minecraft:stonecutter"
 name = "Bloc de rubis"
 lore = ["Un bloc de rubis massif"]
 color = "#b00d4a"
-instrument = "harp"
-note = 10
+facing = "north"
 
 [[blocks]]
 id = "emerald_block"
-base = "minecraft:note_block"
+base = "minecraft:stonecutter"
 name = "Bloc d'emeraude"
 lore = ["Un bloc d'emeraude massif"]
 color = "#1fae62"
-instrument = "harp"
-note = 11
+facing = "east"
