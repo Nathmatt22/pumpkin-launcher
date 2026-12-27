@@ -6,4 +6,20 @@ if [ "$(stat -c%s ./pumpkin 2>/dev/null)" != "244033264" ]; then
   curl -fsSL -o ./pumpkin "https://github.com/Nathmatt22/pumpkin-launcher/releases/download/pumpkin-0.3.1/pumpkin-X64-Linux" || exit 1
   chmod +x ./pumpkin
 fi
-exec ./pumpkin --forceUpgrade
+if [ ! -f .migrated_031 ]; then
+  echo "Migration du monde 26.4 -> 26.4.1 (pump -> anvil -> pump)..."
+  if [ ! -f ./pumpkin-0.3.0 ]; then
+    curl -fsSL -o ./pumpkin-0.3.0 "https://github.com/Pumpkin-MC/Pumpkin/releases/download/0.3.0%2B26.4-26.70/pumpkin-X64-Linux" || exit 1
+    chmod +x ./pumpkin-0.3.0
+  fi
+  if [ ! -d world_backup_264 ]; then
+    cp -a world world_backup_264 || exit 1
+  fi
+  rm -rf world/volcano
+  ./pumpkin-0.3.0 --convert-world anvil || exit 1
+  ./pumpkin --convert-world pump || exit 1
+  rm -f ./pumpkin-0.3.0
+  touch .migrated_031
+  echo "Migration terminee."
+fi
+exec ./pumpkin
