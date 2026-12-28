@@ -274,17 +274,20 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
 // ------------------------------------------------------------- mini-map HUD
 
 /// Mini-map HUD dessinee dans le titre d'une boss bar (barre masquee par le pack).
-const MINIMAP_RADIUS: i32 = 4;
-const MINIMAP_ROWS_COUNT: usize = 12; // onglet N + bord haut + 9 lignes + bord bas
+const MINIMAP_RADIUS: i32 = 8;
+const MINIMAP_STEP: i32 = 2;
+const MINIMAP_ROWS_COUNT: usize = 19; // bord haut + 17 lignes + bord bas
 const MM_OFFSET_NEG1: char = '\u{E100}';
 const MM_OFFSET_BACK8: char = '\u{E101}';
 const MM_ROW_RESET: char = '\u{E102}';
-const MM_SPACE_36: char = '\u{E104}';
-const MM_SHADE_GLYPHS: [char; 5] = [
+const MM_SHADE_GLYPHS: [char; 9] = [
     '\u{E030}', '\u{E031}', '\u{E032}', '\u{E033}', '\u{E034}',
+    '\u{E035}', '\u{E036}', '\u{E037}', '\u{E038}',
 ];
-const MM_GLYPH_N_LEFT: char = '\u{E0F1}';
-const MM_GLYPH_N_RIGHT: char = '\u{E0F2}';
+const MM_COMPASS_N: char = '\u{E040}';
+const MM_COMPASS_E: char = '\u{E041}';
+const MM_COMPASS_S: char = '\u{E042}';
+const MM_COMPASS_W: char = '\u{E043}';
 const MM_GLYPH_UP: char = '\u{E0F0}';
 const MM_GLYPH_UP_RIGHT: char = '\u{E0F3}';
 const MM_GLYPH_RIGHT: char = '\u{E0F4}';
@@ -543,66 +546,117 @@ fn build_minimap_rows(player: &Player, arrow: char) -> Vec<String> {
     let pz = pos.2.floor() as i32;
     let world = player.get_world();
     let palette = &*MINIMAP_PALETTE;
-    let width = (MINIMAP_RADIUS * 2 + 1) as usize;
+    let side = (MINIMAP_RADIUS * 2 + 1) as usize;
+    let mut cats = vec![MM_CAT_UNKNOWN; side * side];
+    let mut heights = vec![py - 16; side * side];
+    let mut depths = vec![0i32; side * side];
+
+    // Hauteur du bloc le plus haut et profondeur de l'eau pour chaque colonne.
+    for iz in 0..side {
+        let dz = iz as i32 - MINIMAP_RADIUS;
+        for ix in 0..side {
+            let dx = ix as i32 - MINIMAP_RADIUS;
+            let bx = px + dx * MINIMAP_STEP;
+            let bz = pz + dz * MINIMAP_STEP;
+            let idx = iz * side + ix;
+            let mut top_y = py - 16;
+            for y in ((py - 16)..=(py + 16)).rev() {
+                let state_id = world.get_block_state_id(BlockPos { x: bx, y, z: bz });
+                if let Some(found) = palette.get(&state_id) {
+                    cats[idx] = *found;
+                    top_y = y;
+                    break;
+                }
+            }
+            heights[idx] = top_y;
+            if cats[idx] == MM_CAT_WATER {
+                let mut depth = 0i32;
+                let mut y = top_y - 1;
+                while y > top_y - 16 && y > py - 20 {
+                    let state_id = world.get_block_state_id(BlockPos { x: bx, y, z: bz });
+                    if palette.get(&state_id) == Some(&MM_CAT_WATER) {
+                        depth += 1;
+                        y -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                depths[idx] = depth;
+            }
+        }
+    }
+
     let mut rows = Vec::with_capacity(MINIMAP_ROWS_COUNT);
 
-    // Ligne 0 : onglet "N" centre dans la largeur de 88 px.
-    let mut tab = String::new();
-    tab.push(MM_SPACE_36);
-    mm_push_glyph(&mut tab, MM_GLYPH_N_LEFT);
-    mm_push_glyph(&mut tab, MM_GLYPH_N_RIGHT);
-    tab.push(MM_SPACE_36);
-    rows.push(tab);
-
-    // Ligne 1 : bord haut du cadre.
+    // Ligne 0 : bord haut.
     let mut top = String::new();
     mm_push_glyph(&mut top, MM_FRAME_TL);
-    for _ in 0..width {
+    for _ in 0..side {
         mm_push_glyph(&mut top, MM_FRAME_TOP);
     }
     mm_push_glyph(&mut top, MM_FRAME_TR);
     rows.push(top);
 
-    // Lignes 2..10 : map 9x9.
-    for dz in -MINIMAP_RADIUS..=MINIMAP_RADIUS {
+    // Lignes 1..17 : map carree.
+    for iz in 0..side {
+        let dz = iz as i32 - MINIMAP_RADIUS;
         let mut row = String::new();
         mm_push_glyph(&mut row, MM_FRAME_LEFT);
-        for dx in -MINIMAP_RADIUS..=MINIMAP_RADIUS {
-            let bx = px + dx;
-            let bz = pz + dz;
-            let mut cat = MM_CAT_UNKNOWN;
-            let mut top_y = py - 20;
-            for y in ((py - 20)..=(py + 20)).rev() {
-                let state_id = world.get_block_state_id(BlockPos { x: bx, y, z: bz });
-                if let Some(found) = palette.get(&state_id) {
-                    cat = *found;
-                    top_y = y;
-                    break;
-                }
-            }
+        for ix in 0..side {
+            let dx = ix as i32 - MINIMAP_RADIUS;
+            let idx = iz * side + ix;
+            let bx = px + dx * MINIMAP_STEP;
+            let bz = pz + dz * MINIMAP_STEP;
+            let cat = cats[idx];
             let tile = minimap_tile_glyph(cat, bx, bz);
-            // Relief : la hauteur par rapport au sol du joueur eclaircit ou assombrit.
-            let rel = top_y - (py - 1);
-            let shade = (2 + (rel as f32 / 3.0).round() as i32).clamp(0, 4) as usize;
+
             if dx == 0 && dz == 0 {
                 mm_push_glyph(&mut row, tile);
                 row.push(MM_OFFSET_BACK8);
                 row.push(arrow);
                 row.push(MM_OFFSET_NEG1);
             } else {
+                // Relief : hauteur par rapport au joueur + pente eclairee
+                // depuis le nord-ouest (meme principe que Xaero).
+                let h = heights[idx];
+                let rel = h - (py - 1);
+                let h_nw = if ix > 0 && iz > 0 { heights[idx - side - 1] } else { h };
+                let h_ne = if ix + 1 < side && iz > 0 { heights[idx - side + 1] } else { h };
+                let h_sw = if ix > 0 && iz + 1 < side { heights[idx + side - 1] } else { h };
+                let level = 4.0 + rel as f32 * 0.18
+                    + (h - h_nw) as f32 * 0.65
+                    + (h - h_ne) as f32 * 0.15
+                    + (h - h_sw) as f32 * 0.15
+                    - depths[idx] as f32 * 0.45;
+                let shade = level.round().clamp(0.0, 8.0) as usize;
                 mm_push_glyph(&mut row, tile);
                 row.push(MM_OFFSET_BACK8);
                 mm_push_glyph(&mut row, MM_SHADE_GLYPHS[shade]);
+                let compass = if dz == -MINIMAP_RADIUS && dx == 0 {
+                    Some(MM_COMPASS_N)
+                } else if dz == MINIMAP_RADIUS && dx == 0 {
+                    Some(MM_COMPASS_S)
+                } else if dx == -MINIMAP_RADIUS && dz == 0 {
+                    Some(MM_COMPASS_W)
+                } else if dx == MINIMAP_RADIUS && dz == 0 {
+                    Some(MM_COMPASS_E)
+                } else {
+                    None
+                };
+                if let Some(letter) = compass {
+                    row.push(MM_OFFSET_BACK8);
+                    mm_push_glyph(&mut row, letter);
+                }
             }
         }
         mm_push_glyph(&mut row, MM_FRAME_RIGHT);
         rows.push(row);
     }
 
-    // Ligne 11 : bord bas du cadre.
+    // Derniere ligne : bord bas.
     let mut bottom = String::new();
     mm_push_glyph(&mut bottom, MM_FRAME_BL);
-    for _ in 0..width {
+    for _ in 0..side {
         mm_push_glyph(&mut bottom, MM_FRAME_BOTTOM);
     }
     mm_push_glyph(&mut bottom, MM_FRAME_BR);
@@ -1601,7 +1655,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.9.6".into(),
+            version: "0.9.7".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
