@@ -130,6 +130,18 @@ if [ ! -f .overworld_volcano_v7 ]; then
   touch .overworld_volcano_v7
   echo "Overworld pret a etre regenere avec les filons de calcite."
 fi
+# Regenere l'overworld une fois pour avoir des filons de calcite de 3 a 6 blocs de large.
+if [ ! -f .overworld_volcano_v8 ]; then
+  if [ -d world/dimensions/minecraft/overworld ]; then
+    echo "Sauvegarde de l'overworld dans world_backup_overworld_volcano8..."
+    if [ ! -d world_backup_overworld_volcano8 ]; then
+      cp -a world/dimensions/minecraft/overworld world_backup_overworld_volcano8 || exit 1
+    fi
+    rm -rf world/dimensions/minecraft/overworld
+  fi
+  touch .overworld_volcano_v8
+  echo "Overworld pret a etre regenere avec les filons de calcite limites."
+fi
 # Deploie le plugin custom depuis le depot a chaque demarrage.
 mkdir -p plugins
 cp -f deploy/plugins/customitems.wasm plugins/customitems.wasm

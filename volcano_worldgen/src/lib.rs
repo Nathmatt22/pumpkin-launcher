@@ -355,22 +355,38 @@ impl VolcanoGenerator {
         }
     }
 
-    /// Gros filon de calcite : tache de plusieurs blocs de large, 4 a 8 blocs de profondeur.
-    /// Retourne la profondeur du filon, ou None hors filon.
+    /// Filon de calcite : bande courte de 3 a 6 blocs de large, 10 a 18 de long,
+    /// 3 a 6 blocs de profondeur. Retourne la profondeur, ou None hors filon.
     fn calcite_vein(&self, wx: i32, wz: i32) -> Option<i32> {
-        let wx_f = f64::from(wx);
-        let wz_f = f64::from(wz);
-        let large = value_noise(wx_f / 52.0, wz_f / 52.0, self.seed ^ 0x0000_CA1C);
-        let small = value_noise(
-            wx_f / 23.0 + 5.1,
-            wz_f / 23.0 - 9.4,
-            self.seed ^ 0x0000_CA1D,
-        );
-        if large * 0.78 + small * 0.22 > 0.62 {
-            Some(4 + (hash2(wx, wz, self.seed ^ 0xCA1E) % 5) as i32)
-        } else {
-            None
+        const CELL: i32 = 32;
+        let cell_x = wx.div_euclid(CELL);
+        let cell_z = wz.div_euclid(CELL);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let gx = cell_x + dx;
+                let gz = cell_z + dz;
+                if hash2(gx, gz, self.seed ^ 0x0000_CA20) % 100 >= 32 {
+                    continue;
+                }
+                let jitter_x = (hash2(gx, gz, self.seed ^ 0xCA21) % 13) as f64 - 6.0;
+                let jitter_z = (hash2(gx, gz, self.seed ^ 0xCA22) % 13) as f64 - 6.0;
+                let center_x = f64::from(gx * CELL) + 16.0 + jitter_x;
+                let center_z = f64::from(gz * CELL) + 16.0 + jitter_z;
+                let angle = hash_f2(gx, gz, self.seed ^ 0xCA23) * std::f64::consts::TAU;
+                let half_len = 5.0 + hash_f2(gx, gz, self.seed ^ 0xCA24) * 4.0;
+                // Largeur totale de 3 a 6 blocs.
+                let half_width = 1.5 + hash_f2(gx, gz, self.seed ^ 0xCA25) * 1.5;
+                let (sin, cos) = angle.sin_cos();
+                let px = f64::from(wx) - center_x;
+                let pz = f64::from(wz) - center_z;
+                let along = px * cos + pz * sin;
+                let across = -px * sin + pz * cos;
+                if along.abs() <= half_len && across.abs() <= half_width {
+                    return Some(3 + (hash2(gx, gz, self.seed ^ 0xCA26) % 4) as i32);
+                }
+            }
         }
+        None
     }
 }
 
