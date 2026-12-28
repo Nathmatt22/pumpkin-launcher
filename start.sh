@@ -154,6 +154,18 @@ if [ ! -f .overworld_volcano_v9 ]; then
   touch .overworld_volcano_v9
   echo "Overworld pret a etre regenere sans verdure dans le biome volcan."
 fi
+# Regenere l'overworld une fois pour avoir blackstone et obsidienne sur les volcans.
+if [ ! -f .overworld_volcano_v10 ]; then
+  if [ -d world/dimensions/minecraft/overworld ]; then
+    echo "Sauvegarde de l'overworld dans world_backup_overworld_volcano10..."
+    if [ ! -d world_backup_overworld_volcano10 ]; then
+      cp -a world/dimensions/minecraft/overworld world_backup_overworld_volcano10 || exit 1
+    fi
+    rm -rf world/dimensions/minecraft/overworld
+  fi
+  touch .overworld_volcano_v10
+  echo "Overworld pret a etre regenere avec blackstone et obsidienne."
+fi
 # Deploie le plugin custom depuis le depot a chaque demarrage.
 mkdir -p plugins
 cp -f deploy/plugins/customitems.wasm plugins/customitems.wasm

@@ -214,18 +214,18 @@ impl VolcanoGenerator {
                 return self.obsidian;
             }
             let roll = hash2(wx, wz, self.seed ^ 91) % 100;
-            return if roll < 60 {
+            return if roll < 78 {
                 self.obsidian
-            } else if roll < 92 {
-                self.stone
+            } else if roll < 95 {
+                self.blackstone
             } else {
                 self.magma
             };
         }
         let roll = hash2(wx, wz, self.seed ^ 77) % 100;
-        if roll < 68 {
-            self.stone
-        } else if roll < 93 {
+        if roll < 90 {
+            self.blackstone
+        } else if roll < 94 {
             self.obsidian
         } else {
             self.magma
@@ -306,7 +306,7 @@ impl VolcanoGenerator {
                 let column_top = vanilla_top.max(top).clamp(min_y, max_y - 1);
                 let len = (column_top - min_y + 1) as usize;
                 column.clear();
-                column.resize(len, self.stone);
+                column.resize(len, self.blackstone);
                 for y in (top + 1)..=column_top {
                     let index = (y - min_y) as usize;
                     if index < column.len() {
@@ -345,10 +345,10 @@ impl VolcanoGenerator {
                     let second = if info.in_cone {
                         self.obsidian
                     } else {
-                        self.stone
+                        self.blackstone
                     };
                     set(top - 1, second);
-                    set(top - 2, self.stone);
+                    set(top - 2, self.blackstone);
                 }
                 chunk.set_column_blocks(lx, lz, min_y, &column);
             }
@@ -389,6 +389,7 @@ impl VolcanoGenerator {
                 for y in (min_y..=top_y).rev() {
                     let block = chunk.get_block_state_id(lx, y, lz);
                     if block == self.stone
+                        || block == self.blackstone
                         || block == self.obsidian
                         || block == self.calcite
                         || block == self.lava
@@ -636,7 +637,7 @@ impl WorldgenGenerator for VolcanoGenerator {
                 let top = top.clamp(min_y, min_y + height - 1);
                 let len = (top - min_y + 1) as usize;
                 column.clear();
-                column.resize(len, self.stone);
+                column.resize(len, self.blackstone);
                 let mut set = |y: i32, state: BlockStateId| {
                     if y >= min_y && y <= top {
                         column[(y - min_y) as usize] = state;
@@ -669,11 +670,11 @@ impl WorldgenGenerator for VolcanoGenerator {
                     } else if in_cone {
                         set(top, surface);
                         set(top - 1, self.obsidian);
-                        set(top - 2, self.stone);
+                        set(top - 2, self.blackstone);
                     } else {
                         set(top, surface);
-                        set(top - 1, self.stone);
-                        set(top - 2, self.stone);
+                        set(top - 1, self.blackstone);
+                        set(top - 2, self.blackstone);
                     }
                 }
                 chunk.set_column_blocks(lx, lz, min_y, &column);
@@ -704,7 +705,8 @@ impl WorldgenGenerator for VolcanoGenerator {
                 let low = top - 26;
                 let high = top - 2;
                 for y in low..=high {
-                    if chunk.get_block_state_id(lx, y, lz) != self.stone {
+                    let block = chunk.get_block_state_id(lx, y, lz);
+                    if block != self.stone && block != self.blackstone {
                         continue;
                     }
                     if hash3(wx, y, wz, self.seed ^ 0x1234) % 48 == 0 {
