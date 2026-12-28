@@ -22,4 +22,16 @@ if [ ! -f .migrated_031 ]; then
   touch .migrated_031
   echo "Migration terminee."
 fi
+# Le monde volcano existant a ete genere avant le biome custom : on le regenere une fois.
+if [ ! -f .volcano_worker_v1 ]; then
+  if [ -d world/volcano ]; then
+    echo "Sauvegarde de l'ancien monde volcano (biome basalt_deltas)..."
+    if [ ! -d world/volcano_backup_basalt ]; then
+      cp -a world/volcano world/volcano_backup_basalt || exit 1
+    fi
+    rm -rf world/volcano
+  fi
+  touch .volcano_worker_v1
+  echo "Monde volcano pret a etre regenere avec le biome custom."
+fi
 exec ./pumpkin

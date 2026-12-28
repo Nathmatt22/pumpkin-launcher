@@ -1,0 +1,16 @@
+[package]
+name = "volcano_worldgen"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pumpkin-worldgen-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", tag = "0.3.1+26.4.1-26.70" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+strip = true

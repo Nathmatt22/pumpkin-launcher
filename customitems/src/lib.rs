@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex, RwLock};
 
 use pumpkin_plugin_api::{
-    ChunkBuffer, Context, EventPriority, ItemStack, ItemStackExt, Plugin, PluginMetadata, Result, Screen,
+    Context, EventPriority, ItemStack, ItemStackExt, Plugin, PluginMetadata, Result, Screen,
     Server, TextComponent,
     commands::{CommandHandler, CommandSuggestionHandler},
     events::{
@@ -30,14 +30,13 @@ use pumpkin_plugin_api::{
         permission::{Permission, PermissionDefault, PermissionLevel},
         player::{JavaResourcePack, Player},
         uuid::Uuid,
-        biomes::Biome,
         server::{CustomBiomeConfig, Dimension},
         world::{
-            BlockDirection, BlockFlags, BlockPos, World, get_block_by_name, resolve_block_state,
+            BlockDirection, BlockFlags, BlockPos, GeneratorPhases, PhaseMode, World,
+            get_block_by_name, resolve_block_state,
         },
     },
     register_plugin,
-    worldgen::{ChunkGenerator, register_chunk_generator},
 };
 
 /// Config par défaut embarquée dans le wasm.
@@ -812,10 +811,6 @@ fn hash2(x: i32, z: i32, seed: i64) -> u32 {
     (h ^ (h >> 31)) as u32
 }
 
-fn hash3(x: i32, y: i32, z: i32, seed: i64) -> u32 {
-    hash2(y.wrapping_add((seed as i32).wrapping_mul(1013)), hash2(x, z, seed) as i32, seed ^ 0x55AA)
-}
-
 fn hash_f2(x: i32, z: i32, seed: i64) -> f64 {
     (hash2(x, z, seed) % 10_000) as f64 / 10_000.0
 }
@@ -910,230 +905,11 @@ fn volcano_spawn(seed: i64) -> (f64, f64, f64) {
     (x + 0.5, f64::from(top) + 2.0, z + 0.5)
 }
 
-struct VolcanoGenerator {
-    seed: i64,
-    stone: u16,
-    basalt: u16,
-    blackstone: u16,
-    obsidian: u16,
-    magma: u16,
-    lava: u16,
-    ore: u16,
-    grass: u16,
-    dirt: u16,
-    oak_log: u16,
-    oak_leaves: u16,
-}
-
-impl VolcanoGenerator {
-    fn new(seed: i64) -> Self {
-        let resolve = |name: &str, props: &[(&str, &str)]| -> u16 {
-            let props: Vec<(String, String)> = props
-                .iter()
-                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                .collect();
-            resolve_block_state(name, &props).unwrap_or(1)
-        };
-        let ore = current_blocks()
-            .into_iter()
-            .find(|b| b.id == "ruby_ore")
-            .map(|b| b.state_id)
-            .unwrap_or_else(|| resolve("minecraft:purpur_pillar", &[("axis", "y")]));
-        Self {
-            seed,
-            stone: resolve("minecraft:stone", &[]),
-            basalt: resolve("minecraft:basalt", &[("axis", "y")]),
-            blackstone: resolve("minecraft:blackstone", &[]),
-            obsidian: resolve("minecraft:obsidian", &[]),
-            magma: resolve("minecraft:magma_block", &[]),
-            lava: resolve("minecraft:lava", &[]),
-            ore,
-            grass: resolve("minecraft:grass_block", &[("snowy", "false")]),
-            dirt: resolve("minecraft:dirt", &[]),
-            oak_log: resolve("minecraft:oak_log", &[("axis", "y")]),
-            oak_leaves: resolve(
-                "minecraft:oak_leaves",
-                &[("distance", "7"), ("persistent", "true"), ("waterlogged", "false")],
-            ),
-        }
-    }
-
-    fn top_block(&self, wx: i32, wz: i32, d: f64, in_cone: bool) -> u16 {
-        if in_cone && d < VOLCANO_CRATER {
-            return self.lava;
-        }
-        if in_cone {
-            return match hash2(wx, wz, self.seed ^ 91) % 100 {
-                0..=49 => self.basalt,
-                50..=84 => self.blackstone,
-                85..=92 => self.magma,
-                _ => self.obsidian,
-            };
-        }
-        match hash2(wx, wz, self.seed ^ 77) % 100 {
-            0..=54 => self.basalt,
-            55..=84 => self.blackstone,
-            85..=96 => self.stone,
-            _ => self.magma,
-        }
-    }
-}
-
-impl ChunkGenerator for VolcanoGenerator {
-    async fn generate_biomes(&self, chunk: ChunkBuffer) {
-        let base_x = f64::from(chunk.x() * 16);
-        let base_z = f64::from(chunk.z() * 16);
-        let dist_min = (base_x * base_x + base_z * base_z).sqrt();
-        let far_x = base_x + 16.0;
-        let far_z = base_z + 16.0;
-        let dist_max = (far_x * far_x + far_z * far_z).sqrt();
-        if dist_max <= VOLCANO_BIOME_RADIUS {
-            chunk.fill_biome(Biome::BasaltDeltas);
-            return;
-        }
-        if dist_min > VOLCANO_BIOME_RADIUS {
-            chunk.fill_biome(Biome::Plains);
-            return;
-        }
-        // Chunk a cheval sur la limite : biome par cellule 4x4x4.
-        let min_y = chunk.min_y();
-        let max_y = min_y + chunk.height() as i32;
-        for lx in (0..16u8).step_by(4) {
-            for lz in (0..16u8).step_by(4) {
-                let wx = base_x + f64::from(lx) + 2.0;
-                let wz = base_z + f64::from(lz) + 2.0;
-                let biome = if (wx * wx + wz * wz).sqrt() <= VOLCANO_BIOME_RADIUS {
-                    Biome::BasaltDeltas
-                } else {
-                    Biome::Plains
-                };
-                let mut y = min_y;
-                while y < max_y {
-                    chunk.set_biome(lx, y, lz, biome);
-                    y += 4;
-                }
-            }
-        }
-    }
-
-    async fn generate_noise(&self, chunk: ChunkBuffer) {
-        let base_x = chunk.x() * 16;
-        let base_z = chunk.z() * 16;
-        let min_y = chunk.min_y();
-        for lx in 0..16u8 {
-            for lz in 0..16u8 {
-                let wx = base_x + i32::from(lx);
-                let wz = base_z + i32::from(lz);
-                let (top, d, in_cone, in_volcano) =
-                    terrain_at(f64::from(wx), f64::from(wz), self.seed);
-                chunk.fill_range(lx, min_y, top, lz, self.stone);
-                if !in_volcano {
-                    // Plaine normale : herbe + terre.
-                    chunk.set_block(lx, top, lz, self.grass);
-                    chunk.set_block(lx, top - 1, lz, self.dirt);
-                    chunk.set_block(lx, top - 2, lz, self.dirt);
-                    chunk.set_block(lx, top - 3, lz, self.dirt);
-                    continue;
-                }
-                let surface = self.top_block(wx, wz, d, in_cone);
-                if in_cone && d < VOLCANO_CRATER {
-                    // Lac de lave dans le cratere, fond en obsidienne.
-                    let lava_top = top;
-                    let lava_bottom = top - 2;
-                    for y in lava_bottom..=lava_top {
-                        chunk.set_block(lx, y, lz, self.lava);
-                    }
-                    for y in (top - 6)..lava_bottom {
-                        chunk.set_block(lx, y, lz, self.obsidian);
-                    }
-                } else if in_cone {
-                    chunk.set_block(lx, top, lz, surface);
-                    chunk.set_block(lx, top - 1, lz, self.blackstone);
-                    chunk.set_block(lx, top - 2, lz, self.basalt);
-                } else {
-                    chunk.set_block(lx, top, lz, surface);
-                    chunk.set_block(lx, top - 1, lz, self.blackstone);
-                    chunk.set_block(lx, top - 2, lz, self.stone);
-                }
-            }
-        }
-    }
-
-    async fn generate_features(&self, chunk: ChunkBuffer) {
-        let base_x = chunk.x() * 16;
-        let base_z = chunk.z() * 16;
-        let mut tree_lx: Vec<u8> = Vec::new();
-        let mut tree_lz: Vec<u8> = Vec::new();
-        for lx in 0..16u8 {
-            for lz in 0..16u8 {
-                let wx = base_x + i32::from(lx);
-                let wz = base_z + i32::from(lz);
-                let (top, d, in_cone, in_volcano) =
-                    terrain_at(f64::from(wx), f64::from(wz), self.seed);
-                if !in_volcano {
-                    continue;
-                }
-                if !in_cone || d < VOLCANO_CRATER + 1.0 {
-                    continue;
-                }
-                let low = top - 26;
-                let high = top - 2;
-                for y in low..=high {
-                    if chunk.get_block(lx, y, lz) != self.stone {
-                        continue;
-                    }
-                    if hash3(wx, y, wz, self.seed ^ 0x1234) % 48 == 0 {
-                        chunk.set_block(lx, y, lz, self.ore);
-                    }
-                }
-            }
-        }
-        // Arbres dans la plaine (hors zone volcanique).
-        let tree_count = hash2(chunk.x(), chunk.z(), self.seed ^ 0x5555) % 3;
-        for i in 0..tree_count {
-            let lx = (hash2(chunk.x().wrapping_mul(31).wrapping_add(i as i32), chunk.z(), self.seed ^ 0x81)
-                % 14) as u8
-                + 1;
-            let lz = (hash2(chunk.x(), chunk.z().wrapping_mul(17).wrapping_add(i as i32), self.seed ^ 0x93)
-                % 14) as u8
-                + 1;
-            let wx = base_x + i32::from(lx);
-            let wz = base_z + i32::from(lz);
-            let (top, _, _, in_volcano) = terrain_at(f64::from(wx), f64::from(wz), self.seed);
-            if in_volcano {
-                continue;
-            }
-            let trunk = 4 + (hash2(wx, wz, self.seed ^ 0x77) % 2) as i32;
-            let crown = top + trunk;
-            for y in (top + 1)..=crown {
-                chunk.set_block(lx, y, lz, self.oak_log);
-            }
-            for dy in -1i32..=1 {
-                let radius: i32 = if dy == 1 { 1 } else { 2 };
-                for dx in -radius..=radius {
-                    for dz in -radius..=radius {
-                        if dx.abs() == radius && dz.abs() == radius && dy != 0 {
-                            continue;
-                        }
-                        let x = i32::from(lx) + dx;
-                        let z = i32::from(lz) + dz;
-                        if !(0..16).contains(&x) || !(0..16).contains(&z) {
-                            continue;
-                        }
-                        let y = crown + dy;
-                        if chunk.get_block(x as u8, y, z as u8) == 0 {
-                            chunk.set_block(x as u8, y, z as u8, self.oak_leaves);
-                        }
-                    }
-                }
-            }
-            let _ = (&mut tree_lx, &mut tree_lz);
-        }
-    }
-}
-
 /// Enregistre le biome custom aupres du serveur (ID + couleurs envoyes aux clients).
 /// Doit etre fait avant la connexion du premier joueur.
+/// L'ID reseau brut est garde pour le worker de generation du monde volcano.
+static VOLCANO_BIOME_ID: LazyLock<RwLock<Option<u8>>> = LazyLock::new(|| RwLock::new(None));
+
 fn register_volcano_biome(server: &Server, biome_id: &str) {
     let biome = CustomBiomeConfig {
         id: biome_id.to_string(),
@@ -1148,11 +924,16 @@ fn register_volcano_biome(server: &Server, biome_id: &str) {
         foliage_color: None,
     };
     match server.register_custom_biome(&biome) {
-        Ok(raw_id) => tracing::info!(
-            "CustomItems: biome custom '{}' enregistre (id reseau {})",
-            biome_id,
-            raw_id
-        ),
+        Ok(raw_id) => {
+            if let Ok(mut guard) = VOLCANO_BIOME_ID.write() {
+                *guard = Some(raw_id);
+            }
+            tracing::info!(
+                "CustomItems: biome custom '{}' enregistre (id reseau {})",
+                biome_id,
+                raw_id
+            );
+        }
         Err(err) => tracing::warn!(
             "CustomItems: impossible d'enregistrer le biome '{}': {}",
             biome_id,
@@ -1161,33 +942,66 @@ fn register_volcano_biome(server: &Server, biome_id: &str) {
     }
 }
 
-static VOLCANO_GENERATOR_ID: LazyLock<RwLock<Option<u32>>> = LazyLock::new(|| RwLock::new(None));
+/// Worker de generation (wasm32-unknown-unknown) compile avec pumpkin-worldgen-api.
+/// Il pose directement l'ID reseau brut du biome custom dans les chunks.
+static VOLCANO_WORKER_WASM: &[u8] = include_bytes!("../volcano_worldgen.wasm");
 
-async fn ensure_volcano_world(server: &Server) -> World {
+async fn ensure_volcano_world(server: &Server) -> Option<World> {
     let cfg = current_config();
-    let seed = cfg.volcano.seed;
-    let id = {
-        let mut guard = VOLCANO_GENERATOR_ID.write().unwrap();
-        match *guard {
-            Some(id) => id,
-            None => {
-                let id = register_chunk_generator(VolcanoGenerator::new(seed));
-                *guard = Some(id);
-                id
-            }
-        }
+    if let Some(world) = server.get_world_by_name(&cfg.volcano.world) {
+        return Some(world);
+    }
+    let Some(biome_id) = *VOLCANO_BIOME_ID.read().unwrap() else {
+        tracing::warn!(
+            "CustomItems: biome custom indisponible, monde '{}' non cree",
+            cfg.volcano.world
+        );
+        return None;
     };
-    let world = server
-        .create_world_with_seed(cfg.volcano.world.clone(), Dimension::Overworld, Some(seed))
-        .await;
-    world.set_chunk_generator(id);
-    tracing::info!(
-        "CustomItems: monde '{}' pret (seed {}, generateur {})",
-        cfg.volcano.world,
-        seed,
-        id
-    );
-    world
+    let ore = current_blocks()
+        .into_iter()
+        .find(|b| b.id == "ruby_ore")
+        .map(|b| b.state_id)
+        .unwrap_or(0);
+    let mut config = vec![biome_id];
+    config.extend_from_slice(&ore.to_le_bytes());
+    let phases = GeneratorPhases {
+        biomes: PhaseMode::Custom,
+        noise: PhaseMode::Custom,
+        surface: PhaseMode::Skip,
+        carvers: PhaseMode::Skip,
+        features: PhaseMode::Custom,
+        vanilla_structures: false,
+    };
+    match server
+        .create_world_with_worker(
+            cfg.volcano.world.clone(),
+            Dimension::Overworld,
+            Some(cfg.volcano.seed),
+            VOLCANO_WORKER_WASM.to_vec(),
+            config,
+            phases,
+        )
+        .await
+    {
+        Ok(world) => {
+            tracing::info!(
+                "CustomItems: monde '{}' pret (seed {}, biome brut {}, generateur worker)",
+                cfg.volcano.world,
+                cfg.volcano.seed,
+                biome_id
+            );
+            Some(world)
+        }
+        Err(err) => {
+            tracing::warn!(
+                "CustomItems: impossible de creer le monde '{}': {}",
+                cfg.volcano.world,
+                err
+            );
+            None
+        }
+    }
 }
 
 /// `/custom volcano` : teleporte le joueur dans le monde volcanique.
@@ -1205,7 +1019,13 @@ impl CommandHandler for VolcanoCmd {
                 "Commande joueur uniquement.",
             )));
         };
-        let world = ensure_volcano_world(&server).await;
+        let Some(world) = ensure_volcano_world(&server).await else {
+            player.send_system_message(
+                TextComponent::from_legacy_string("§cMonde volcanique indisponible."),
+                false,
+            );
+            return Ok(0);
+        };
         let seed = current_config().volcano.seed;
         let pos = volcano_spawn(seed);
         player.teleport(pos, None, None, world).await;
@@ -1227,7 +1047,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.5.0".into(),
+            version: "0.6.0".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
