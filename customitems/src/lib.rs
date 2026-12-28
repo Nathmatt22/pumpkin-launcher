@@ -1030,8 +1030,8 @@ async fn ensure_overworld_volcano(server: &Server) {
     config.push(1); // mode overlay overworld
     let phases = GeneratorPhases {
         biomes: PhaseMode::Custom,
-        noise: PhaseMode::Vanilla,
-        surface: PhaseMode::Vanilla,
+        noise: PhaseMode::Custom,
+        surface: PhaseMode::Custom,
         carvers: PhaseMode::Vanilla,
         features: PhaseMode::Vanilla,
         vanilla_structures: true,
@@ -1041,7 +1041,7 @@ async fn ensure_overworld_volcano(server: &Server) {
         .await
     {
         Ok(()) => tracing::info!(
-            "CustomItems: biomes volcan naturels actifs dans l'overworld '{}' (terrain vanilla)",
+            "CustomItems: biomes et volcans actifs dans l'overworld '{}' (pierre, obsidienne, lave)",
             world.get_name()
         ),
         Err(err) => tracing::warn!(
@@ -1094,7 +1094,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.7.1".into(),
+            version: "0.8.0".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),

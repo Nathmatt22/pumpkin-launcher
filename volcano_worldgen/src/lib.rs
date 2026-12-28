@@ -52,13 +52,13 @@ fn value_noise(x: f64, z: f64, seed: i64) -> f64 {
     top + (bottom - top) * v
 }
 
-const VOLCANO_CELL: i32 = 224;
-const VOLCANO_CRATER: f64 = 5.5;
-/// Rayon (en blocs) de la zone volcanique autour de 0,0. Au-dela : biome plaine.
+const VOLCANO_CELL: i32 = 320;
+const VOLCANO_CRATER: f64 = 6.5;
+/// Rayon (en blocs) de la zone volcanique du monde dedie autour de 0,0.
 const VOLCANO_BIOME_RADIUS: f64 = 768.0;
 
 /// Volcan le plus proche d'un point : (cx, cz, rayon, hauteur).
-fn nearest_volcano(wx: f64, wz: f64, seed: i64) -> (f64, f64, f64, f64) {
+fn nearest_volcano(wx: f64, wz: f64, seed: i64, restrict_zone: bool) -> (f64, f64, f64, f64) {
     let cell_x = (wx / f64::from(VOLCANO_CELL)).floor() as i32;
     let cell_z = (wz / f64::from(VOLCANO_CELL)).floor() as i32;
     let mut best: Option<(f64, f64, f64, f64, f64)> = None;
@@ -66,24 +66,24 @@ fn nearest_volcano(wx: f64, wz: f64, seed: i64) -> (f64, f64, f64, f64) {
         for dz in -1..=1 {
             let cx_cell = cell_x + dx;
             let cz_cell = cell_z + dz;
-            let (cx, cz, radius, height) = if cx_cell == 0 && cz_cell == 0 {
-                (0.0, 0.0, 38.0, 44.0)
+            let (cx, cz, radius, height) = if restrict_zone && cx_cell == 0 && cz_cell == 0 {
+                (0.0, 0.0, 46.0, 62.0)
             } else {
                 let base_x = f64::from(cx_cell * VOLCANO_CELL);
                 let base_z = f64::from(cz_cell * VOLCANO_CELL);
-                let jx = hash_f2(cx_cell, cz_cell, seed ^ 11) * 120.0 - 60.0;
-                let jz = hash_f2(cx_cell, cz_cell, seed ^ 23) * 120.0 - 60.0;
-                let radius = 26.0 + hash_f2(cx_cell, cz_cell, seed ^ 37) * 14.0;
-                let height = 30.0 + hash_f2(cx_cell, cz_cell, seed ^ 51) * 18.0;
+                let jx = hash_f2(cx_cell, cz_cell, seed ^ 11) * 160.0 - 80.0;
+                let jz = hash_f2(cx_cell, cz_cell, seed ^ 23) * 160.0 - 80.0;
+                let radius = 34.0 + hash_f2(cx_cell, cz_cell, seed ^ 37) * 24.0;
+                let height = 42.0 + hash_f2(cx_cell, cz_cell, seed ^ 51) * 30.0;
                 (
-                    base_x + 112.0 + jx,
-                    base_z + 112.0 + jz,
+                    base_x + 160.0 + jx,
+                    base_z + 160.0 + jz,
                     radius,
                     height,
                 )
             };
-            // Les volcans restent dans la zone volcanique.
-            if (cx * cx + cz * cz).sqrt() > VOLCANO_BIOME_RADIUS - 40.0 {
+            // Dans le monde volcan dedie, les volcans restent dans la zone.
+            if restrict_zone && (cx * cx + cz * cz).sqrt() > VOLCANO_BIOME_RADIUS - 60.0 {
                 continue;
             }
             let d = ((wx - cx).powi(2) + (wz - cz).powi(2)).sqrt();
@@ -98,35 +98,83 @@ fn nearest_volcano(wx: f64, wz: f64, seed: i64) -> (f64, f64, f64, f64) {
     }
 }
 
-/// Infos du terrain a un point : hauteur, distance au volcan, dans un cone,
-/// dans la zone volcanique.
-fn terrain_at(wx: f64, wz: f64, seed: i64) -> (i32, f64, bool, bool) {
-    let mut base = 64.0
+fn cone_height(d: f64, radius: f64, height: f64) -> f64 {
+    if radius <= 0.0 || d >= radius {
+        return 0.0;
+    }
+    let mut cone = height * (1.0 - d / radius).powf(1.35);
+    if d < VOLCANO_CRATER {
+        cone -= 8.0 * (1.0 - d / VOLCANO_CRATER);
+    }
+    cone.max(0.0)
+}
+
+#[derive(Clone, Copy)]
+struct TerrainInfo {
+    top: i32,
+    d: f64,
+    in_cone: bool,
+    in_volcano: bool,
+    cx: f64,
+    cz: f64,
+    radius: f64,
+    height: f64,
+}
+
+/// Infos completes du terrain a un point.
+fn terrain_full(wx: f64, wz: f64, seed: i64, overworld: bool) -> TerrainInfo {
+    let base = 64.0
         + value_noise(wx / 90.0, wz / 90.0, seed) * 5.0
         + value_noise(wx / 28.0, wz / 28.0, seed ^ 7) * 2.0;
-    let in_volcano = (wx * wx + wz * wz).sqrt() <= VOLCANO_BIOME_RADIUS;
+    let in_volcano = if overworld {
+        in_overworld_volcano(wx, wz, seed)
+    } else {
+        (wx * wx + wz * wz).sqrt() <= VOLCANO_BIOME_RADIUS
+    };
     if !in_volcano {
-        return (base.floor() as i32, 0.0, false, false);
+        return TerrainInfo {
+            top: base.floor() as i32,
+            d: 0.0,
+            in_cone: false,
+            in_volcano: false,
+            cx: 0.0,
+            cz: 0.0,
+            radius: 0.0,
+            height: 0.0,
+        };
     }
-    let (cx, cz, radius, height) = nearest_volcano(wx, wz, seed);
+    let (cx, cz, radius, height) = nearest_volcano(wx, wz, seed, !overworld);
     let d = ((wx - cx).powi(2) + (wz - cz).powi(2)).sqrt();
-    let mut in_cone = false;
-    if radius > 0.0 && d < radius {
-        in_cone = true;
-        let mut cone = height * (1.0 - d / radius).powf(1.35);
-        if d < VOLCANO_CRATER {
-            cone -= 8.0 * (1.0 - d / VOLCANO_CRATER);
-        }
-        base += cone.max(0.0);
+    let in_cone = radius > 0.0 && d < radius;
+    let top = if in_cone {
+        base + cone_height(d, radius, height)
+    } else {
+        base
+    };
+    TerrainInfo {
+        top: top.floor() as i32,
+        d,
+        in_cone,
+        in_volcano: true,
+        cx,
+        cz,
+        radius,
+        height,
     }
-    (base.floor() as i32, d, in_cone && radius > 0.0, true)
+}
+
+/// Infos du terrain a un point : hauteur, distance au volcan, dans un cone,
+/// dans la zone volcanique.
+fn terrain_at(wx: f64, wz: f64, seed: i64, overworld: bool) -> (i32, f64, bool, bool) {
+    let info = terrain_full(wx, wz, seed, overworld);
+    (info.top, info.d, info.in_cone, info.in_volcano)
 }
 
 /// Point d'apparition sur le flanc du grand volcan (proche de 0,0).
 fn volcano_spawn(seed: i64) -> (f64, f64, f64) {
     let x = 74.0;
     let z = 0.0;
-    let (top, _, _, _) = terrain_at(x, z, seed);
+    let (top, _, _, _) = terrain_at(x, z, seed, false);
     (x + 0.5, f64::from(top) + 2.0, z + 0.5)
 }
 
@@ -159,18 +207,120 @@ impl VolcanoGenerator {
             return self.lava;
         }
         if in_cone {
-            return match hash2(wx, wz, self.seed ^ 91) % 100 {
-                0..=49 => self.basalt,
-                50..=84 => self.blackstone,
-                85..=92 => self.magma,
-                _ => self.obsidian,
+            if d < VOLCANO_CRATER + 3.0 {
+                return self.obsidian;
+            }
+            let roll = hash2(wx, wz, self.seed ^ 91) % 100;
+            return if roll < 58 {
+                self.obsidian
+            } else if roll < 92 {
+                self.stone
+            } else {
+                self.magma
             };
         }
-        match hash2(wx, wz, self.seed ^ 77) % 100 {
-            0..=54 => self.basalt,
-            55..=84 => self.blackstone,
-            85..=96 => self.stone,
-            _ => self.magma,
+        let roll = hash2(wx, wz, self.seed ^ 77) % 100;
+        if roll < 62 {
+            self.stone
+        } else if roll < 94 {
+            self.obsidian
+        } else {
+            self.magma
+        }
+    }
+
+    /// Vrai si le point est sur une coulee de lave qui descend du volcan.
+    fn on_lava_stream(&self, wx: i32, wz: i32, info: &TerrainInfo) -> bool {
+        if !info.in_cone
+            || info.d < VOLCANO_CRATER
+            || info.d > info.radius * 0.96
+            || info.radius <= 0.0
+        {
+            return false;
+        }
+        let cx_i = info.cx as i32;
+        let cz_i = info.cz as i32;
+        let angle = (f64::from(wz) - info.cz).atan2(f64::from(wx) - info.cx);
+        let seed_angle =
+            hash_f2(cx_i, cz_i, self.seed ^ 0x0F1A) * std::f64::consts::TAU;
+        let streams = 3.0 + hash_f2(cx_i, cz_i, self.seed ^ 0x0AA1) * 2.0;
+        let seg = std::f64::consts::TAU / streams;
+        let a = (angle - seed_angle).rem_euclid(std::f64::consts::TAU);
+        let dist = (a % seg).min(seg - (a % seg));
+        dist * info.d < 2.8
+    }
+}
+
+impl VolcanoGenerator {
+    /// Dans l'overworld : remplace uniquement les colonnes des taches volcan.
+    fn write_overworld_volcano_columns(&self, chunk: &WorldgenChunkBuffer) {
+        let base_x = chunk.get_x() * 16;
+        let base_z = chunk.get_z() * 16;
+        let min_y = chunk.get_min_y();
+        let height = chunk.get_height() as i32;
+        let max_y = min_y + height;
+        let mut column: Vec<BlockStateId> = Vec::with_capacity(height as usize);
+        for lx in 0..16u8 {
+            for lz in 0..16u8 {
+                let wx = base_x + i32::from(lx);
+                let wz = base_z + i32::from(lz);
+                let info = terrain_full(f64::from(wx), f64::from(wz), self.seed, true);
+                if !info.in_volcano {
+                    continue;
+                }
+                // Hauteur du terrain vanilla deja genere dans le chunk.
+                let mut vanilla_top = min_y;
+                for y in (min_y..max_y).rev() {
+                    if chunk.get_block_state_id(lx, y, lz) != 0 {
+                        vanilla_top = y;
+                        break;
+                    }
+                }
+                let cone = if info.in_cone {
+                    cone_height(info.d, info.radius, info.height)
+                } else {
+                    0.0
+                };
+                let top = ((f64::from(vanilla_top) + cone).floor() as i32)
+                    .clamp(min_y, max_y - 1);
+                let len = (top - min_y + 1) as usize;
+                column.clear();
+                column.resize(len, self.stone);
+                let mut set = |y: i32, state: BlockStateId| {
+                    if y >= min_y && y <= top {
+                        column[(y - min_y) as usize] = state;
+                    }
+                };
+                if info.in_cone && info.d < VOLCANO_CRATER {
+                    // Lac de lave dans le cratere, paroi en obsidienne.
+                    for y in (top - 2)..=top {
+                        set(y, self.lava);
+                    }
+                    for y in (top - 8)..(top - 2) {
+                        set(y, self.obsidian);
+                    }
+                } else if info.in_cone && self.on_lava_stream(wx, wz, &info) {
+                    // Coulée de lave sur le flanc du volcan.
+                    set(top, self.lava);
+                    set(top - 1, self.lava);
+                    for y in (top - 4)..=(top - 2) {
+                        set(y, self.obsidian);
+                    }
+                } else {
+                    let surface = self.top_block(wx, wz, info.d, info.in_cone);
+                    set(top, surface);
+                    set(
+                        top - 1,
+                        if info.in_cone {
+                            self.obsidian
+                        } else {
+                            self.stone
+                        },
+                    );
+                    set(top - 2, self.stone);
+                }
+                chunk.set_column_blocks(lx, lz, min_y, &column);
+            }
         }
     }
 }
@@ -309,7 +459,19 @@ impl WorldgenGenerator for VolcanoGenerator {
         }
     }
 
+    fn generate_surface(&mut self, chunk: &WorldgenChunkBuffer) {
+        if self.overworld {
+            chunk.run_vanilla();
+            self.write_overworld_volcano_columns(chunk);
+        }
+    }
+
     fn generate_noise(&mut self, chunk: &WorldgenChunkBuffer) {
+        if self.overworld {
+            chunk.run_vanilla();
+            self.write_overworld_volcano_columns(chunk);
+            return;
+        }
         let base_x = chunk.get_x() * 16;
         let base_z = chunk.get_z() * 16;
         let min_y = chunk.get_min_y();
@@ -320,7 +482,7 @@ impl WorldgenGenerator for VolcanoGenerator {
                 let wx = base_x + i32::from(lx);
                 let wz = base_z + i32::from(lz);
                 let (top, d, in_cone, in_volcano) =
-                    terrain_at(f64::from(wx), f64::from(wz), self.seed);
+                    terrain_at(f64::from(wx), f64::from(wz), self.seed, false);
                 let top = top.clamp(min_y, min_y + height - 1);
                 let len = (top - min_y + 1) as usize;
                 column.clear();
@@ -350,11 +512,11 @@ impl WorldgenGenerator for VolcanoGenerator {
                         }
                     } else if in_cone {
                         set(top, surface);
-                        set(top - 1, self.blackstone);
-                        set(top - 2, self.basalt);
+                        set(top - 1, self.obsidian);
+                        set(top - 2, self.stone);
                     } else {
                         set(top, surface);
-                        set(top - 1, self.blackstone);
+                        set(top - 1, self.stone);
                         set(top - 2, self.stone);
                     }
                 }
@@ -364,6 +526,9 @@ impl WorldgenGenerator for VolcanoGenerator {
     }
 
     fn generate_features(&mut self, chunk: &WorldgenChunkBuffer) {
+        if self.overworld {
+            chunk.run_vanilla();
+        }
         let base_x = chunk.get_x() * 16;
         let base_z = chunk.get_z() * 16;
         for lx in 0..16u8 {
@@ -371,7 +536,7 @@ impl WorldgenGenerator for VolcanoGenerator {
                 let wx = base_x + i32::from(lx);
                 let wz = base_z + i32::from(lz);
                 let (top, d, in_cone, in_volcano) =
-                    terrain_at(f64::from(wx), f64::from(wz), self.seed);
+                    terrain_at(f64::from(wx), f64::from(wz), self.seed, self.overworld);
                 if !in_volcano {
                     continue;
                 }
@@ -390,6 +555,9 @@ impl WorldgenGenerator for VolcanoGenerator {
                 }
             }
         }
+        if self.overworld {
+            return;
+        }
         // Arbres dans la plaine (hors zone volcanique).
         let tree_count = hash2(chunk.get_x(), chunk.get_z(), self.seed ^ 0x5555) % 3;
         for i in 0..tree_count {
@@ -407,7 +575,7 @@ impl WorldgenGenerator for VolcanoGenerator {
                 + 1;
             let wx = base_x + i32::from(lx);
             let wz = base_z + i32::from(lz);
-            let (top, _, _, in_volcano) = terrain_at(f64::from(wx), f64::from(wz), self.seed);
+            let (top, _, _, in_volcano) = terrain_at(f64::from(wx), f64::from(wz), self.seed, self.overworld);
             if in_volcano {
                 continue;
             }
@@ -450,7 +618,7 @@ impl WorldgenGenerator for VolcanoGenerator {
         if self.overworld {
             return None;
         }
-        let (top, _, _, _) = terrain_at(f64::from(x), f64::from(z), self.seed);
+        let (top, _, _, _) = terrain_at(f64::from(x), f64::from(z), self.seed, false);
         Some(top)
     }
 
