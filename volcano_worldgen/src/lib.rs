@@ -175,6 +175,26 @@ impl VolcanoGenerator {
     }
 }
 
+/// Echelle des taches de biome volcan dans l'overworld (blocs).
+const OVERWORLD_VOLCANO_SCALE: f64 = 420.0;
+const OVERWORLD_VOLCANO_THRESHOLD: f64 = 0.36;
+
+/// Vrai si le point (wx, wz) de l'overworld est dans une tache de biome volcan.
+/// Bruit lisse a grande echelle pour des regions naturelles, comme un biome normal.
+fn in_overworld_volcano(wx: f64, wz: f64, seed: i64) -> bool {
+    let large = value_noise(
+        wx / OVERWORLD_VOLCANO_SCALE,
+        wz / OVERWORLD_VOLCANO_SCALE,
+        seed ^ 0x0000_5EED,
+    );
+    let small = value_noise(
+        wx / 190.0 + 13.7,
+        wz / 190.0 - 7.3,
+        seed ^ 0x0000_B10E,
+    );
+    large * 0.72 + small * 0.28 > OVERWORLD_VOLCANO_THRESHOLD
+}
+
 impl WorldgenGenerator for VolcanoGenerator {
     fn new(seed: u64, config: &[u8]) -> Self {
         let volcano_biome = config
@@ -219,27 +239,41 @@ impl WorldgenGenerator for VolcanoGenerator {
         let far_z = base_z + 16.0;
         let dist_max = (far_x * far_x + far_z * far_z).sqrt();
         if self.overworld {
-            // Overlay dans l'overworld : garde les biomes vanilla hors du rayon volcan.
+            // Overlay dans l'overworld : biomes vanilla, puis taches de biome volcan.
             chunk.run_vanilla();
-            if dist_min > VOLCANO_BIOME_RADIUS {
+            let mut cells = [[false; 4]; 4];
+            let mut any = false;
+            let mut all = true;
+            for cx in 0..4 {
+                for cz in 0..4 {
+                    let wx = base_x + cx as f64 * 4.0 + 2.0;
+                    let wz = base_z + cz as f64 * 4.0 + 2.0;
+                    let inside = in_overworld_volcano(wx, wz, self.seed);
+                    cells[cx][cz] = inside;
+                    any |= inside;
+                    all &= inside;
+                }
+            }
+            if !any {
                 return;
             }
-            if dist_max <= VOLCANO_BIOME_RADIUS {
+            if all {
                 chunk.fill_biome_id(self.volcano_biome);
                 return;
             }
             let min_y = chunk.get_min_y();
             let max_y = min_y + chunk.get_height() as i32;
-            for lx in (0..16u8).step_by(4) {
-                for lz in (0..16u8).step_by(4) {
-                    let wx = base_x + f64::from(lx) + 2.0;
-                    let wz = base_z + f64::from(lz) + 2.0;
-                    if (wx * wx + wz * wz).sqrt() <= VOLCANO_BIOME_RADIUS {
-                        let mut y = min_y;
-                        while y < max_y {
-                            chunk.set_biome_id(lx, y, lz, self.volcano_biome);
-                            y += 4;
-                        }
+            for cx in 0..4 {
+                for cz in 0..4 {
+                    if !cells[cx][cz] {
+                        continue;
+                    }
+                    let lx = (cx * 4) as u8;
+                    let lz = (cz * 4) as u8;
+                    let mut y = min_y;
+                    while y < max_y {
+                        chunk.set_biome_id(lx, y, lz, self.volcano_biome);
+                        y += 4;
                     }
                 }
             }
@@ -423,11 +457,15 @@ impl WorldgenGenerator for VolcanoGenerator {
     fn structure_biome_id(&mut self, x: i32, _y: i32, z: i32) -> Option<u8> {
         let x = f64::from(x);
         let z = f64::from(z);
-        if (x * x + z * z).sqrt() <= VOLCANO_BIOME_RADIUS {
+        if self.overworld {
+            if in_overworld_volcano(x, z, self.seed) {
+                Some(self.volcano_biome)
+            } else {
+                // Laisse le biome vanilla et la source vanilla pour les structures.
+                None
+            }
+        } else if (x * x + z * z).sqrt() <= VOLCANO_BIOME_RADIUS {
             Some(self.volcano_biome)
-        } else if self.overworld {
-            // Laisse le biome vanilla et la source vanilla pour les structures.
-            None
         } else {
             Some(Biome::Plains.id())
         }
