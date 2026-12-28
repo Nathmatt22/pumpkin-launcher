@@ -204,6 +204,247 @@ def write_json(path, data):
         json.dump(data, fh, indent=2)
 
 
+# ---------------------------------------------------------------- HUD mini-map font
+
+HUD_FRAME_PROFILE = [
+    "#15161a", "#a3a8b2", "#858a94", "#686c75", "#474b53",
+    "#303339", "#282a2f", "#212327", "#1c1e22",
+]
+
+
+def hud_blank():
+    return [[(0, 0, 0, 0) for _ in range(8)] for _ in range(9)]
+
+
+def hud_hex(value):
+    value = value.lstrip("#")
+    return (int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16), 255)
+
+
+def hud_frame_cell(kind):
+    px = hud_blank()
+    profile = [hud_hex(c) for c in HUD_FRAME_PROFILE]
+    for y in range(9):
+        for x in range(8):
+            if kind == "top":
+                d = y
+            elif kind == "bottom":
+                d = 8 - y
+            elif kind == "left":
+                d = x
+            elif kind == "right":
+                d = 7 - x
+            elif kind == "tl":
+                dx, dy = x, y
+                if dx + dy < 3:
+                    continue
+                d = min(dx, dy)
+            elif kind == "tr":
+                dx, dy = 7 - x, y
+                if dx + dy < 3:
+                    continue
+                d = min(dx, dy)
+            elif kind == "bl":
+                dx, dy = x, 8 - y
+                if dx + dy < 3:
+                    continue
+                d = min(dx, dy)
+            else:  # br
+                dx, dy = 7 - x, 8 - y
+                if dx + dy < 3:
+                    continue
+                d = min(dx, dy)
+            px[y][x] = profile[min(d, 8)]
+    return px
+
+
+def hud_tile(colors, seed):
+    cols = [hud_hex(c) for c in colors]
+    px = hud_blank()
+    for y in range(9):
+        for x in range(8):
+            h = (
+                (x * 41 + y * 67 + (x // 2) * 23 + (y // 3) * 31 + seed * 97)
+                * 2654435761
+            ) & 0xFFFFFFFF
+            v = (h >> 9) % 100
+            if v < 14:
+                c = cols[0]
+            elif v < 26:
+                c = cols[2]
+            elif v < 32:
+                c = cols[3]
+            else:
+                c = cols[1]
+            px[y][x] = c
+    return px
+
+
+def hud_arrow():
+    px = hud_blank()
+    white = hud_hex("#f4f7fb")
+    dark = hud_hex("#101114")
+    shape = {
+        1: {4},
+        2: {3, 4, 5},
+        3: {2, 3, 4, 5, 6},
+        4: {1, 2, 3, 4, 5, 6, 7},
+        5: {2, 3, 4, 5, 6},
+        6: {2, 3, 4, 5, 6},
+        7: {2, 3, 4, 5, 6},
+    }
+    outline = set()
+    for y, xs in shape.items():
+        for x in xs:
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    yy, xx = y + dy, x + dx
+                    if 0 <= yy < 9 and 0 <= xx < 8 and (yy not in shape or xx not in shape[yy]):
+                        outline.add((yy, xx))
+    for y, x in outline:
+        px[y][x] = dark
+    for y, xs in shape.items():
+        for x in xs:
+            px[y][x] = white
+    return px
+
+
+def hud_n_tab():
+    canvas = [[(0, 0, 0, 0) for _ in range(16)] for _ in range(9)]
+    outline = hud_hex("#15161a")
+    highlight = hud_hex("#a3a8b2")
+    mid = hud_hex("#686c75")
+    inner = hud_hex("#3a3d45")
+    dark = hud_hex("#282a2f")
+    white = hud_hex("#f4f7fb")
+    for y in range(9):
+        for x in range(16):
+            if (x < 2 and y == 0) or (x > 13 and y == 0):
+                continue
+            if (x < 1 and y == 1) or (x > 14 and y == 1):
+                continue
+            if 2 <= x <= 13 and 1 <= y <= 8:
+                if y == 1:
+                    c = highlight
+                elif y == 2:
+                    c = mid
+                elif x == 2:
+                    c = highlight
+                elif x == 13:
+                    c = mid
+                elif y == 8:
+                    c = dark
+                else:
+                    c = inner
+            elif x == 1 and 2 <= y <= 8:
+                c = highlight
+            elif x == 14 and 2 <= y <= 8:
+                c = mid
+            else:
+                c = outline
+            canvas[y][x] = c
+    n_rows = ["10001", "11001", "10101", "10011", "10001"]
+    for j, row in enumerate(n_rows):
+        for i, ch in enumerate(row):
+            if ch == "1":
+                canvas[2 + j][5 + i] = white
+    left = [row[:8] for row in canvas]
+    right = [row[8:] for row in canvas]
+    return left, right
+
+
+def build_hud_font(work):
+    grass = ["#5b9632", "#72ad3f", "#85c24e", "#689f39"]
+    forest = ["#2f6b2b", "#3f8034", "#4c923f", "#376f2f"]
+    water = ["#2f4cc0", "#3c5fd6", "#4c71e6", "#3653c8"]
+    lava = ["#b33a1e", "#e2552b", "#ff7a33", "#f2662a"]
+    sand = ["#c2aa65", "#d8c07a", "#e4cf8d", "#cdb36d"]
+    dirt = ["#74563a", "#8a6a4a", "#7a5c3e", "#806043"]
+    stone = ["#767a83", "#8b8f98", "#999da6", "#82868f"]
+    deep = ["#3a3d44", "#4a4d55", "#555962", "#42454c"]
+    black = ["#201d28", "#2b2633", "#3a2c47", "#28222f"]
+    snow = ["#cfe6f7", "#e8f1f8", "#f4fbff", "#d8ecfa"]
+    flower = ["#b34d91", "#d96bb5", "#f08acb", "#ca5ea3"]
+    ruby = ["#a82a50", "#d63b6a", "#ef5c8a", "#c1335e"]
+    emerald = ["#248a4b", "#39c26a", "#55e087", "#2fa85a"]
+    unknown = ["#23262b", "#2f333a", "#3a3f47", "#292d33"]
+
+    glyphs = [
+        (0xE000, hud_tile(grass, 1)),
+        (0xE001, hud_tile(grass, 2)),
+        (0xE002, hud_tile(forest, 1)),
+        (0xE003, hud_tile(forest, 2)),
+        (0xE004, hud_tile(water, 1)),
+        (0xE005, hud_tile(water, 2)),
+        (0xE006, hud_tile(lava, 1)),
+        (0xE007, hud_tile(sand, 1)),
+        (0xE008, hud_tile(dirt, 1)),
+        (0xE009, hud_tile(stone, 1)),
+        (0xE00A, hud_tile(stone, 2)),
+        (0xE00B, hud_tile(deep, 1)),
+        (0xE00C, hud_tile(black, 1)),
+        (0xE00D, hud_tile(snow, 1)),
+        (0xE00E, hud_tile(flower, 1)),
+        (0xE00F, hud_tile(ruby, 1)),
+        (0xE010, hud_tile(emerald, 1)),
+        (0xE011, hud_tile(unknown, 1)),
+        (0xE020, hud_frame_cell("tl")),
+        (0xE021, hud_frame_cell("top")),
+        (0xE022, hud_frame_cell("tr")),
+        (0xE023, hud_frame_cell("left")),
+        (0xE024, hud_frame_cell("right")),
+        (0xE025, hud_frame_cell("bl")),
+        (0xE026, hud_frame_cell("bottom")),
+        (0xE027, hud_frame_cell("br")),
+        (0xE0F0, hud_arrow()),
+    ]
+    n_left, n_right = hud_n_tab()
+    glyphs.append((0xE0F1, n_left))
+    glyphs.append((0xE0F2, n_right))
+
+    cols = 8
+    rows = (len(glyphs) + cols - 1) // cols
+    width, height = cols * 8, rows * 9
+    pixels = [[(0, 0, 0, 0) for _ in range(width)] for _ in range(height)]
+    char_rows = []
+    for r in range(rows):
+        chars = []
+        for c in range(cols):
+            idx = r * cols + c
+            if idx < len(glyphs):
+                cp, cell = glyphs[idx]
+                chars.append(chr(cp))
+                for y in range(9):
+                    for x in range(8):
+                        pixels[r * 9 + y][c * 8 + x] = cell[y][x]
+            else:
+                chars.append("\u0000")
+        char_rows.append("".join(chars))
+
+    custom = os.path.join(work, "assets", "custom")
+    os.makedirs(os.path.join(custom, "font"), exist_ok=True)
+    os.makedirs(os.path.join(custom, "textures", "font"), exist_ok=True)
+    write_png(os.path.join(custom, "textures", "font", "hud.png"), pixels)
+    write_json(
+        os.path.join(custom, "font", "hud.json"),
+        {
+            "providers": [
+                {
+                    "type": "space",
+                    "advances": {"\uE100": -1, "\uE101": -8},
+                },
+                {
+                    "type": "bitmap",
+                    "file": "custom:font/hud.png",
+                    "height": 9,
+                    "ascent": 7,
+                    "chars": char_rows,
+                },
+            ]
+        },
+    )
+
+
 def build_pack(cfg, out_path):
     work = os.path.join(os.path.dirname(out_path), "_build")
     shutil.rmtree(work, ignore_errors=True)
@@ -292,6 +533,8 @@ def build_pack(cfg, out_path):
             os.path.join(work, "assets", "minecraft", "blockstates", base + ".json"),
             {"variants": variants},
         )
+
+    build_hud_font(work)
 
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     if os.path.exists(out_path):
