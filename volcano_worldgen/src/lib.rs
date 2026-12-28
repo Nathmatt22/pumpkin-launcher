@@ -128,7 +128,7 @@ fn terrain_full(wx: f64, wz: f64, seed: i64, overworld: bool) -> TerrainInfo {
         + value_noise(wx / 55.0, wz / 55.0, seed) * 5.0
         + value_noise(wx / 28.0, wz / 28.0, seed ^ 7) * 2.0;
     let in_volcano = if overworld {
-        in_overworld_volcano(wx, wz, seed)
+        in_overworld_volcano_cell(wx, wz, seed)
     } else {
         (wx * wx + wz * wz).sqrt() <= VOLCANO_BIOME_RADIUS
     };
@@ -355,6 +355,59 @@ impl VolcanoGenerator {
         }
     }
 
+    /// Retire toute la vegetation (arbres, herbe, fleurs...) au-dessus du terrain
+    /// volcan, dans les colonnes du biome volcan.
+    fn strip_volcano_vegetation(&self, chunk: &WorldgenChunkBuffer) {
+        let base_x = chunk.get_x() * 16;
+        let base_z = chunk.get_z() * 16;
+        let min_y = chunk.get_min_y();
+        let height = chunk.get_height() as i32;
+        let max_y = min_y + height;
+        for lx in 0..16u8 {
+            for lz in 0..16u8 {
+                let wx = base_x + i32::from(lx);
+                let wz = base_z + i32::from(lz);
+                if !in_overworld_volcano_cell(f64::from(wx), f64::from(wz), self.seed) {
+                    continue;
+                }
+                // Colonne d'eau (ocean, lac, riviere) : on n'y touche pas.
+                let mut top_non_air = None;
+                for y in (min_y..max_y).rev() {
+                    if chunk.get_block_state_id(lx, y, lz) != 0 {
+                        top_non_air = Some(y);
+                        break;
+                    }
+                }
+                let Some(top_y) = top_non_air else {
+                    continue;
+                };
+                if chunk.get_block_state_id(lx, top_y, lz) == self.water {
+                    continue;
+                }
+                // Cherche le haut du terrain volcan (pierre, obsidienne, calcite, lave, magma).
+                let mut terrain_top = None;
+                for y in (min_y..=top_y).rev() {
+                    let block = chunk.get_block_state_id(lx, y, lz);
+                    if block == self.stone
+                        || block == self.obsidian
+                        || block == self.calcite
+                        || block == self.lava
+                        || block == self.magma
+                    {
+                        terrain_top = Some(y);
+                        break;
+                    }
+                }
+                let Some(terrain_top) = terrain_top else {
+                    continue;
+                };
+                for y in (terrain_top + 1)..=top_y {
+                    chunk.set_block_state_id(lx, y, lz, 0);
+                }
+            }
+        }
+    }
+
     /// Filon de calcite : bande courte de 3 a 6 blocs de large, 10 a 18 de long,
     /// 3 a 6 blocs de profondeur. Retourne la profondeur, ou None hors filon.
     fn calcite_vein(&self, wx: i32, wz: i32) -> Option<i32> {
@@ -413,6 +466,14 @@ fn overworld_volcano_value(wx: f64, wz: f64, seed: i64) -> f64 {
 /// Bruit lisse a grande echelle pour des regions naturelles, comme un biome normal.
 fn in_overworld_volcano(wx: f64, wz: f64, seed: i64) -> bool {
     overworld_volcano_value(wx, wz, seed) > OVERWORLD_VOLCANO_THRESHOLD
+}
+
+/// Vrai si la cellule de biome 4x4 contenant le point est volcan.
+/// Utilise le meme centre de cellule que generate_biomes.
+fn in_overworld_volcano_cell(wx: f64, wz: f64, seed: i64) -> bool {
+    let x = (wx.floor() as i32).div_euclid(4) * 4 + 2;
+    let z = (wz.floor() as i32).div_euclid(4) * 4 + 2;
+    in_overworld_volcano(f64::from(x), f64::from(z), seed)
 }
 
 /// Relief du biome volcan dans l'overworld : collines, cretes et depressions.
@@ -623,6 +684,8 @@ impl WorldgenGenerator for VolcanoGenerator {
     fn generate_features(&mut self, chunk: &WorldgenChunkBuffer) {
         if self.overworld {
             chunk.run_vanilla();
+            self.strip_volcano_vegetation(chunk);
+            return;
         }
         let base_x = chunk.get_x() * 16;
         let base_z = chunk.get_z() * 16;
@@ -649,9 +712,6 @@ impl WorldgenGenerator for VolcanoGenerator {
                     }
                 }
             }
-        }
-        if self.overworld {
-            return;
         }
         // Arbres dans la plaine (hors zone volcanique).
         let tree_count = hash2(chunk.get_x(), chunk.get_z(), self.seed ^ 0x5555) % 3;
@@ -721,7 +781,7 @@ impl WorldgenGenerator for VolcanoGenerator {
         let x = f64::from(x);
         let z = f64::from(z);
         if self.overworld {
-            if in_overworld_volcano(x, z, self.seed) {
+            if in_overworld_volcano_cell(x, z, self.seed) {
                 Some(self.volcano_biome)
             } else {
                 // Laisse le biome vanilla et la source vanilla pour les structures.

@@ -142,6 +142,18 @@ if [ ! -f .overworld_volcano_v8 ]; then
   touch .overworld_volcano_v8
   echo "Overworld pret a etre regenere avec les filons de calcite limites."
 fi
+# Regenere l'overworld une fois pour supprimer la verdure du biome volcan.
+if [ ! -f .overworld_volcano_v9 ]; then
+  if [ -d world/dimensions/minecraft/overworld ]; then
+    echo "Sauvegarde de l'overworld dans world_backup_overworld_volcano9..."
+    if [ ! -d world_backup_overworld_volcano9 ]; then
+      cp -a world/dimensions/minecraft/overworld world_backup_overworld_volcano9 || exit 1
+    fi
+    rm -rf world/dimensions/minecraft/overworld
+  fi
+  touch .overworld_volcano_v9
+  echo "Overworld pret a etre regenere sans verdure dans le biome volcan."
+fi
 # Deploie le plugin custom depuis le depot a chaque demarrage.
 mkdir -p plugins
 cp -f deploy/plugins/customitems.wasm plugins/customitems.wasm

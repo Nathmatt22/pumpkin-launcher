@@ -1033,7 +1033,7 @@ async fn ensure_overworld_volcano(server: &Server) {
         noise: PhaseMode::Custom,
         surface: PhaseMode::Custom,
         carvers: PhaseMode::Vanilla,
-        features: PhaseMode::Vanilla,
+        features: PhaseMode::Custom,
         vanilla_structures: true,
     };
     match world
@@ -1094,7 +1094,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.8.5".into(),
+            version: "0.8.6".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
