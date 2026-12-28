@@ -274,9 +274,9 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
 // ------------------------------------------------------------- mini-map HUD
 
 /// Mini-map HUD dessinee dans le titre d'une boss bar (barre masquee par le pack).
-const MINIMAP_RADIUS: i32 = 6;
+const MINIMAP_RADIUS: i32 = 4;
 const MINIMAP_STEP: i32 = 2;
-const MINIMAP_ROWS_COUNT: usize = 15; // bord haut + 13 lignes + bord bas
+const MINIMAP_ROWS_COUNT: usize = 11; // bord haut + 9 lignes + bord bas
 const MM_OFFSET_NEG1: char = '\u{E100}';
 const MM_OFFSET_BACK8: char = '\u{E101}';
 const MM_ROW_RESET: char = '\u{E102}';
@@ -1655,7 +1655,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.9.8".into(),
+            version: "0.9.9".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),

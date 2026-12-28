@@ -4,9 +4,9 @@
 
 [pack]
 # URL publique du zip genere (doit etre accessible par les joueurs)
-url = "https://raw.githubusercontent.com/Nathmatt22/pumpkin-launcher/0059b1e037f884a0b8cdcf12784e966c7ac10fff/resourcepack/customitems.zip"
+url = "https://raw.githubusercontent.com/Nathmatt22/pumpkin-launcher/0d9d2a1ca2f7a586fdfade4b01f46b0c511f6e52/resourcepack/customitems.zip"
 # SHA1 du zip (rempli par packgen/build_pack.py)
-sha1 = "07f3bfaea6a334c011864cb80624eaa53d5c98b3"
+sha1 = "5dccb1990088cdbafbe37614c4890a6603261610"
 forced = false
 prompt = "Serveur 26.4 - packs custom"
 
