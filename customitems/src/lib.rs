@@ -19,9 +19,7 @@ use pumpkin_plugin_api::{
         EventRef, InventoryClickEvent, InventoryCloseEvent, NotePlayEvent, PlayerInteractEvent,
         PlayerJoinEvent,
     },
-    java_dialog::{
-        Action, ActionButton, AfterAction, CustomClickAction, Dialog, DialogBody, DialogType,
-    },
+
     host::{
         command::{
             Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender,
@@ -1061,7 +1059,7 @@ impl CommandHandler for MenuDialogCmd {
     async fn handle(
         &self,
         sender: CommandSender,
-        _server: Server,
+        server: Server,
         _args: ConsumedArgs,
     ) -> std::result::Result<i32, CommandError> {
         let Some(player) = sender.as_player() else {
@@ -1069,64 +1067,27 @@ impl CommandHandler for MenuDialogCmd {
                 "Commande joueur uniquement.",
             )));
         };
-        let dialog = Dialog {
-            title: TextComponent::from_legacy_string("§6§lMenu CustomItems"),
-            type_: DialogType::MultiAction,
-            body: vec![
-                DialogBody::PlainMessage(TextComponent::from_legacy_string(
-                    "§7Bienvenue sur le serveur.\n§eChoisis une action ci-dessous :",
-                )),
-                DialogBody::PlainMessage(TextComponent::from_legacy_string(
-                    "§7Ceci est un exemple de Dialog vanilla, sans mod client.",
-                )),
-            ],
-            inputs: Vec::new(),
-            buttons: vec![
-                ActionButton {
-                    text: TextComponent::from_legacy_string("§aRecevoir un rubis"),
-                    tooltip: Some(TextComponent::from_legacy_string(
-                        "§7Clique pour recevoir un rubis custom",
-                    )),
-                    width: Some(140),
-                    action: Action::CustomClick(CustomClickAction {
-                        id: "customitems:give_ruby".to_string(),
-                        payload: None,
-                    }),
-                },
-                ActionButton {
-                    text: TextComponent::from_legacy_string("§bRecevoir un saphir"),
-                    tooltip: Some(TextComponent::from_legacy_string(
-                        "§7Clique pour recevoir un saphir custom",
-                    )),
-                    width: Some(140),
-                    action: Action::CustomClick(CustomClickAction {
-                        id: "customitems:give_sapphire".to_string(),
-                        payload: None,
-                    }),
-                },
-                ActionButton {
-                    text: TextComponent::from_legacy_string("§eOuvrir le site Pumpkin"),
-                    tooltip: Some(TextComponent::from_legacy_string(
-                        "§7Exemple de bouton lien",
-                    )),
-                    width: Some(140),
-                    action: Action::OpenUrl("https://pumpkinmc.org".to_string()),
-                },
-            ],
-            links: Vec::new(),
-            after_action: Some(AfterAction::Peek),
-            can_close_with_escape: true,
-            external_title: Some(TextComponent::from_legacy_string("Menu CustomItems")),
-        };
-        let Some(java_player) = player.as_java() else {
+        if player.as_java().is_none() {
             player.send_system_message(
-                TextComponent::from_legacy_string("§cLes Dialogs sont disponibles uniquement en Java Edition."),
+                TextComponent::from_legacy_string(
+                    "§cLes Dialogs sont disponibles uniquement en Java Edition.",
+                ),
                 false,
             );
             return Ok(0);
-        };
-        java_player.show_dialog(dialog).await;
-        tracing::info!("Menu Dialog ouvert pour {}", player.get_name());
+        }
+        // Pumpkin 0.3.1 ne sait pas serialiser un Dialog de plugin en NBT.
+        // On passe donc par la commande vanilla /dialog show en SNBT.
+        let snbt = r#"{type:"minecraft:multi_action",title:{text:"Menu CustomItems",color:"gold",bold:true},body:[{type:"minecraft:plain_message",contents:{text:"Bienvenue sur le serveur.\nChoisis une action ci-dessous :",color:"gray"}},{type:"minecraft:plain_message",contents:{text:"Ceci est un exemple de Dialog vanilla, sans mod client.",color:"gray"}}],actions:[{label:{text:"Recevoir un rubis",color:"green"},tooltip:{text:"Clique pour recevoir un rubis custom",color:"gray"},width:140,action:{type:"minecraft:custom",id:"customitems:give_ruby"}},{label:{text:"Recevoir un saphir",color:"aqua"},tooltip:{text:"Clique pour recevoir un saphir custom",color:"gray"},width:140,action:{type:"minecraft:custom",id:"customitems:give_sapphire"}},{label:{text:"Ouvrir le site Pumpkin",color:"yellow"},tooltip:{text:"Exemple de bouton lien",color:"gray"},width:140,action:{type:"minecraft:open_url",url:"https://pumpkinmc.org"}}],can_close_with_escape:true,after_action:"close",columns:2,external_title:"Menu CustomItems"}"#;
+        let command = format!(
+            "/dialog show {} {}",
+            player.get_name(),
+            snbt
+        );
+        server
+            .execute_command(command, pumpkin_plugin_api::host::server::CommandSender::Console)
+            .await;
+        tracing::info!("Menu Dialog envoye pour {}", player.get_name());
         Ok(1)
     }
 }
@@ -1200,7 +1161,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.8.8".into(),
+            version: "0.8.9".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
