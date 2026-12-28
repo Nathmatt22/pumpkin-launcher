@@ -1,0 +1,304 @@
+diff --git a/crates/pumpkin-command/src/argument_types/resource_or_tag.rs b/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
+index 2e0d99a..4df691c 100644
+--- a/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
++++ b/crates/pumpkin-command/src/argument_types/resource_or_tag.rs
+@@ -204,7 +204,13 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceOrTagArgument
+         match &value {
+             ResourceOrTag::Resource(id) => {
+                 let known = if self.0 == BIOME_REGISTRY {
+-                    id.is_vanilla() && pumpkin_data::biome::Biome::from_name(id.path()).is_some()
++                    if id.is_vanilla() {
++                        pumpkin_data::biome::Biome::from_name(id.path()).is_some()
++                    } else {
++                        // Custom biomes can be registered at runtime (datapacks/plugins);
++                        // commands such as locate resolve them against the server registry.
++                        true
++                    }
+                 } else if self.0 == MOB_EFFECT_REGISTRY {
+                     find_mob_effect(id).is_some()
+                 } else {
+diff --git a/crates/pumpkin-core/src/command/commands/locate.rs b/crates/pumpkin-core/src/command/commands/locate.rs
+index 24bf089..d117342 100644
+--- a/crates/pumpkin-core/src/command/commands/locate.rs
++++ b/crates/pumpkin-core/src/command/commands/locate.rs
+@@ -10,7 +10,7 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
+ use pumpkin_util::text::click::ClickEvent;
+ use pumpkin_util::text::hover::HoverEvent;
+ use pumpkin_util::text::{TextComponent, color::NamedColor};
+-use pumpkin_world::generation::generator::biome_finder::find_closest_biome_3d;
++use pumpkin_world::generation::generator::biome_finder::find_closest_biome_id_3d;
+ use pumpkin_world::generation::generator::structure_finder::{
+     StructureSearch, find_nearest_structure, find_nearest_structure_start, structure_set_containing,
+ };
+@@ -290,18 +290,33 @@ impl CommandExecutor for LocateBiomeExecutor {
+         let searched = context.get_argument::<ResourceOrTag>(ARG_BIOME)?.clone();
+ 
+         let targets: FxHashSet<u8> = match &searched {
+-            ResourceOrTag::Resource(id) => Biome::from_name(id.path())
+-                .map(|biome| biome.id)
+-                .into_iter()
+-                .collect(),
+-            ResourceOrTag::Tag(id) => {
+-                tag::get_tag_values(RegistryKey::WorldgenBiome, &id.to_string())
+-                    .into_iter()
++            ResourceOrTag::Resource(id) => {
++                let vanilla = id
++                    .is_vanilla()
++                    .then(|| Biome::from_name(id.path()))
+                     .flatten()
+-                    .filter_map(|name| Biome::from_name(name))
+-                    .map(|biome| biome.id)
+-                    .collect()
++                    .map(|biome| biome.id);
++                let raw = vanilla.or_else(|| {
++                    context
++                        .server()
++                        .datapack_manager
++                        .get_dynamic_registry_raw_id(
++                            "minecraft:worldgen/biome",
++                            &id.to_string(),
++                        )
++                        .and_then(|raw| u8::try_from(raw).ok())
++                });
++                raw.into_iter().collect()
+             }
++            ResourceOrTag::Tag(id) => tag::get_tag_values(
++                RegistryKey::WorldgenBiome,
++                &id.to_string(),
++            )
++            .into_iter()
++            .flatten()
++            .filter_map(|name| Biome::from_name(name))
++            .map(|biome| biome.id)
++            .collect(),
+         };
+ 
+         let not_found = || {
+@@ -316,7 +331,7 @@ impl CommandExecutor for LocateBiomeExecutor {
+         let world = context.source.world().clone();
+         let world_gen = world.level.world_gen.load_full();
+ 
+-        let found = find_closest_biome_3d(
++        let found = find_closest_biome_id_3d(
+             &world_gen,
+             origin,
+             &targets,
+@@ -325,16 +340,23 @@ impl CommandExecutor for LocateBiomeExecutor {
+             BIOME_SEARCH_VERTICAL_STEP,
+         );
+ 
+-        let Some((target, biome)) = found else {
++        let Some((target, biome_id)) = found else {
+             return Err(not_found());
+         };
+ 
++        let biome_name = Biome::from_id(biome_id)
++            .map(|biome| format!("minecraft:{}", biome.registry_id))
++            .or_else(|| {
++                pumpkin_world::biome::custom::name(biome_id).map(|name| name.to_string())
++            })
++            .unwrap_or_else(|| biome_id.to_string());
++
+         let distance = absolute_distance(&origin, &target);
+         send_success(
+             context,
+             translation::java::COMMANDS_LOCATE_BIOME_SUCCESS,
+             translation::bedrock::COMMANDS_LOCATE_BIOME_SUCCESS,
+-            result_name(&searched, &format!("minecraft:{}", biome.registry_id)),
++            result_name(&searched, &biome_name),
+             &target,
+             true,
+             distance,
+diff --git a/crates/pumpkin-wasm-host/src/worldgen_worker.rs b/crates/pumpkin-wasm-host/src/worldgen_worker.rs
+index baf111f..89cdf01 100644
+--- a/crates/pumpkin-wasm-host/src/worldgen_worker.rs
++++ b/crates/pumpkin-wasm-host/src/worldgen_worker.rs
+@@ -2054,6 +2054,19 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
+             }))
+     }
+ 
++    fn sample_biome_id(&self, x: i32, y: i32, z: i32) -> Option<u8> {
++        self.query("sample_biome_id", WORKER_QUERY_FUEL_BUDGET, |worker| {
++            worker
++                .exports
++                .structure_biome
++                .as_ref()
++                .map(|biome| biome.call(&mut worker.store, (x, y, z)))
++                .transpose()
++        })
++        .flatten()
++        .and_then(|id| u8::try_from(id).ok())
++    }
++
+     fn step_to_biomes(&self, chunk: &mut ProtoChunk) {
+         self.step_to_biomes_with_vanilla(chunk, None, None);
+     }
+diff --git a/crates/pumpkin-world/src/generation/generator/biome_finder.rs b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
+index 50d157d..2e63180 100644
+--- a/crates/pumpkin-world/src/generation/generator/biome_finder.rs
++++ b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
+@@ -6,7 +6,7 @@ use crate::biome::BiomeSupplier;
+ use crate::generation::biome_coords;
+ use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
+ 
+-use super::{VanillaGenerator, WorldGenerator};
++use super::{CustomChunkGenerator, VanillaGenerator, WorldGenerator};
+ 
+ /// Finds the closest position whose sampled biome id is contained in
+ /// `targets`, mirroring vanilla's `BiomeSource.findClosestBiome3d`.
+@@ -63,6 +63,138 @@ pub fn find_closest_biome_3d(
+     }
+ }
+ 
++/// Same search as [`find_closest_biome_3d`], but returns the raw biome id so custom
++/// biomes registered at runtime can be located too. Hybrid and custom generators use
++/// the optional [`CustomChunkGenerator::sample_biome_id`] sampler when they expose one.
++#[must_use]
++#[expect(clippy::implicit_hasher)]
++pub fn find_closest_biome_id_3d(
++    world_gen: &WorldGenerator,
++    origin: BlockPos,
++    targets: &FxHashSet<u8>,
++    horizontal_radius: i32,
++    horizontal_step: i32,
++    vertical_step: i32,
++) -> Option<(BlockPos, u8)> {
++    match world_gen {
++        WorldGenerator::Flat(flat) => {
++            let name = flat.biome.strip_prefix("minecraft:").unwrap_or(&flat.biome);
++            let biome = Biome::from_name(name).unwrap_or(&Biome::PLAINS);
++            targets.contains(&biome.id).then_some((origin, biome.id))
++        }
++        WorldGenerator::Noise(generator) => find_in_noise_world(
++            generator,
++            origin,
++            targets,
++            horizontal_radius,
++            horizontal_step,
++            vertical_step,
++        )
++        .map(|(pos, biome)| (pos, biome.id)),
++        WorldGenerator::Hybrid(hybrid) if hybrid.uses_vanilla_biomes_only() => hybrid
++            .vanilla
++            .as_deref()
++            .and_then(|generator| {
++                find_in_noise_world(
++                    generator,
++                    origin,
++                    targets,
++                    horizontal_radius,
++                    horizontal_step,
++                    vertical_step,
++                )
++            })
++            .map(|(pos, biome)| (pos, biome.id)),
++        WorldGenerator::Hybrid(hybrid) => hybrid
++            .base
++            .as_deref()
++            .and_then(|base| {
++                find_with_custom_sampler(
++                    base,
++                    origin,
++                    targets,
++                    horizontal_radius,
++                    horizontal_step,
++                    vertical_step,
++                )
++            })
++            .or_else(|| {
++                hybrid.vanilla.as_deref().and_then(|generator| {
++                    find_in_noise_world(
++                        generator,
++                        origin,
++                        targets,
++                        horizontal_radius,
++                        horizontal_step,
++                        vertical_step,
++                    )
++                })
++                .map(|(pos, biome)| (pos, biome.id))
++            }),
++        WorldGenerator::Custom(base) => find_with_custom_sampler(
++            base.as_ref(),
++            origin,
++            targets,
++            horizontal_radius,
++            horizontal_step,
++            vertical_step,
++        ),
++    }
++}
++
++fn find_with_custom_sampler(
++    generator: &dyn CustomChunkGenerator,
++    origin: BlockPos,
++    targets: &FxHashSet<u8>,
++    horizontal_radius: i32,
++    horizontal_step: i32,
++    vertical_step: i32,
++) -> Option<(BlockPos, u8)> {
++    let dimension = generator.dimension();
++    let min_y = dimension.min_y + 1;
++    let max_y = dimension.min_y + dimension.height;
++    let ys = out_from_origin(origin.0.y, min_y, max_y, vertical_step);
++    let check_column = |x: i32, z: i32| {
++        for &y in &ys {
++            if let Some(id) = generator.sample_biome_id(x, y, z)
++                && targets.contains(&id)
++            {
++                return Some((BlockPos::new(x, y, z), id));
++            }
++        }
++        None
++    };
++
++    let rings = horizontal_radius / horizontal_step;
++    for radius in 0..=rings {
++        if radius == 0 {
++            if let Some(found) = check_column(origin.0.x, origin.0.z) {
++                return Some(found);
++            }
++            continue;
++        }
++        for dx in -radius..=radius {
++            for dz in [-radius, radius] {
++                let x = origin.0.x + dx * horizontal_step;
++                let z = origin.0.z + dz * horizontal_step;
++                if let Some(found) = check_column(x, z) {
++                    return Some(found);
++                }
++            }
++        }
++        for dz in (1 - radius)..radius {
++            for dx in [-radius, radius] {
++                let x = origin.0.x + dx * horizontal_step;
++                let z = origin.0.z + dz * horizontal_step;
++                if let Some(found) = check_column(x, z) {
++                    return Some(found);
++                }
++            }
++        }
++    }
++    None
++}
++
+ fn find_in_noise_world(
+     generator: &VanillaGenerator,
+     origin: BlockPos,
+diff --git a/crates/pumpkin-world/src/generation/generator/mod.rs b/crates/pumpkin-world/src/generation/generator/mod.rs
+index 2bb8033..04d85b3 100644
+--- a/crates/pumpkin-world/src/generation/generator/mod.rs
++++ b/crates/pumpkin-world/src/generation/generator/mod.rs
+@@ -156,6 +156,12 @@ pub trait CustomChunkGenerator: Send + Sync {
+     ) -> Result<Option<&'static Biome>, StructureQueryFailed> {
+         Ok(None)
+     }
++
++    /// Raw biome id this generator gives at `(x, y, z)`, for `/locate biome` searches.
++    /// `None` means this generator cannot answer without generating a chunk.
++    fn sample_biome_id(&self, _x: i32, _y: i32, _z: i32) -> Option<u8> {
++        None
++    }
+ }
+ 
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

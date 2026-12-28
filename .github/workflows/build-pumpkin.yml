@@ -21,6 +21,15 @@ jobs:
           ref: 0.3.1+26.4.1-26.70
           submodules: recursive
 
+      - uses: actions/checkout@v4
+        with:
+          repository: Nathmatt22/pumpkin-launcher
+          ref: main
+          path: launcher
+
+      - name: Apply custom biome locate patch
+        run: git apply --verbose launcher/patches/pumpkin-locate-custom-biome.patch
+
       - run: rustup update stable && rustup default stable
 
       - uses: Swatinem/rust-cache@v2
