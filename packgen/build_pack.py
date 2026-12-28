@@ -433,7 +433,7 @@ void main() {
     if (code.b == 200 && code.r == 0 && code.g == 0) {
         vec2 gui = vec2(2.0 / ProjMat[0][0], -2.0 / ProjMat[1][1]);
         vec2 d = Position.xy - vec2(floor(gui.x / 2.0), 3.0);
-        gl_Position = ProjMat * ModelViewMat * vec4(vec2(gui.x - 64.0, 4.0) + d, Position.z, 1.0);
+        gl_Position = ProjMat * ModelViewMat * vec4(vec2(gui.x - 48.0, 4.0) + d, Position.z, 1.0);
         vertexColor = vec4(1.0);
     } else if (code.b == 50 && code.r == 0 && code.g == 0) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -533,9 +533,9 @@ def build_hud_font(work):
     os.makedirs(os.path.join(custom, "font"), exist_ok=True)
     os.makedirs(os.path.join(custom, "textures", "font"), exist_ok=True)
     write_png(os.path.join(custom, "textures", "font", "hud.png"), pixels)
-    # Une police par ligne du HUD (15 lignes de 8 px) pour empiler le tout
+    # Une police par ligne du HUD (11 lignes de 8 px) pour empiler le tout
     # dans un seul titre de boss bar.
-    for row in range(15):
+    for row in range(11):
         write_json(
             os.path.join(custom, "font", f"hud_r{row}.json"),
             {
@@ -545,7 +545,7 @@ def build_hud_font(work):
                         "advances": {
                             "\uE100": -1,
                             "\uE101": -8,
-                            "\uE102": -120,
+                            "\uE102": -88,
                         },
                     },
                     {
