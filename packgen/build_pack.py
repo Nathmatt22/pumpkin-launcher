@@ -335,6 +335,16 @@ def hud_arrow(angle_deg):
     return px
 
 
+def hud_shade(white, alpha):
+    """Calque 8x9 semi-transparent pour ombrer/eclaircir une tuile (relief)."""
+    px = hud_blank()
+    rgb = (255, 255, 255) if white else (0, 0, 0)
+    for y in range(9):
+        for x in range(8):
+            px[y][x] = (rgb[0], rgb[1], rgb[2], alpha)
+    return px
+
+
 def hud_n_tab():
     canvas = [[(0, 0, 0, 0) for _ in range(16)] for _ in range(9)]
     outline = hud_hex("#15161a")
@@ -488,6 +498,12 @@ def build_hud_font(work):
     n_left, n_right = hud_n_tab()
     glyphs.append((0xE0F1, n_left))
     glyphs.append((0xE0F2, n_right))
+    # Calques de relief : tres sombre, sombre, neutre, clair, tres clair.
+    glyphs.append((0xE030, hud_shade(False, 175)))
+    glyphs.append((0xE031, hud_shade(False, 105)))
+    glyphs.append((0xE032, hud_shade(True, 2)))
+    glyphs.append((0xE033, hud_shade(True, 45)))
+    glyphs.append((0xE034, hud_shade(True, 95)))
 
     cols = 8
     rows = (len(glyphs) + cols - 1) // cols
