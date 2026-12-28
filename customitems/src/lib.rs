@@ -25,14 +25,11 @@ use pumpkin_plugin_api::{
             Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender,
             CommandSuggestion, CommandSuggestions, ConsumedArgs, StringType, SuggestionRequest,
         },
-        common::{GameMode, NamedColor},
+        common::GameMode,
         event::InteractAction,
         gui::Gui,
         permission::{Permission, PermissionDefault, PermissionLevel},
         player::{JavaResourcePack, Player},
-        scoreboard::{
-            CollisionRule, DisplaySlot, NametagVisibility, NumberFormat, RenderType, TeamSettings,
-        },
         uuid::Uuid,
         server::{CustomBiomeConfig, Dimension},
         world::{
@@ -277,15 +274,20 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
 
 // ------------------------------------------------------------- mini-map HUD
 
-/// Mini-map HUD dessinee avec la police custom du resource pack (scoreboard).
-const MINIMAP_OBJECTIVE: &str = "customitems_minimap";
+/// Mini-map HUD dessinee dans le titre d'une boss bar (barre masquee par le pack).
 const MINIMAP_RADIUS: i32 = 4;
-const MINIMAP_ENTRY_COUNT: usize = 11; // bord haut + 9 lignes de map + bord bas
+const MINIMAP_ROWS_COUNT: usize = 12; // onglet N + bord haut + 9 lignes + bord bas
 const MM_OFFSET_NEG1: char = '\u{E100}';
 const MM_OFFSET_BACK8: char = '\u{E101}';
-const MM_GLYPH_ARROW: char = '\u{E0F0}';
+const MM_ROW_RESET: char = '\u{E102}';
+const MM_LEAD_SHIFT: char = '\u{E103}';
+const MM_SPACE_36: char = '\u{E104}';
+const MM_GLYPH_UP: char = '\u{E0F0}';
 const MM_GLYPH_N_LEFT: char = '\u{E0F1}';
 const MM_GLYPH_N_RIGHT: char = '\u{E0F2}';
+const MM_GLYPH_RIGHT: char = '\u{E0F3}';
+const MM_GLYPH_DOWN: char = '\u{E0F4}';
+const MM_GLYPH_LEFT: char = '\u{E0F5}';
 const MM_FRAME_TL: char = '\u{E020}';
 const MM_FRAME_TOP: char = '\u{E021}';
 const MM_FRAME_TR: char = '\u{E022}';
@@ -312,7 +314,7 @@ const MM_CAT_UNKNOWN: u8 = 13;
 
 static MINIMAP_DISABLED: LazyLock<Mutex<HashSet<(u64, u64)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
-/// Joueurs dont la mini-map a deja ete initialisee (objectif + equipes).
+/// Joueurs dont la boss bar mini-map est deja affichee.
 static MINIMAP_ACTIVE: LazyLock<Mutex<HashSet<(u64, u64)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 /// Etat de bloc -> categorie de tuile pour la mini-map (construit une fois).
@@ -491,22 +493,44 @@ fn mm_push_glyph(out: &mut String, glyph: char) {
     out.push(MM_OFFSET_NEG1);
 }
 
-fn minimap_component(text: &str) -> TextComponent {
-    let json = format!(
-        "{{\"text\":\"{}\",\"font\":\"custom:hud\",\"shadow_color\":0}}",
-        text
-    );
-    TextComponent::from_json(&json).unwrap_or_else(|_| TextComponent::text(text))
+/// Fleche orientee selon le yaw Minecraft (0 = sud, 90 = ouest, 180 = nord, 270 = est).
+fn minimap_arrow_glyph(yaw: f32) -> char {
+    let yaw = yaw.rem_euclid(360.0);
+    if yaw >= 315.0 || yaw < 45.0 {
+        MM_GLYPH_DOWN
+    } else if yaw < 135.0 {
+        MM_GLYPH_LEFT
+    } else if yaw < 225.0 {
+        MM_GLYPH_UP
+    } else {
+        MM_GLYPH_RIGHT
+    }
 }
 
-fn minimap_title() -> TextComponent {
-    let mut title = String::new();
-    mm_push_glyph(&mut title, MM_GLYPH_N_LEFT);
-    mm_push_glyph(&mut title, MM_GLYPH_N_RIGHT);
-    minimap_component(&title)
+fn minimap_hud_component(rows: &[String]) -> TextComponent {
+    let mut extra = String::new();
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 {
+            extra.push(',');
+        }
+        let mut text = String::new();
+        if i == 0 {
+            text.push(MM_LEAD_SHIFT);
+        }
+        text.push_str(row);
+        if i + 1 < rows.len() {
+            text.push(MM_ROW_RESET);
+        }
+        extra.push_str(&format!(
+            "{{\"text\":\"{}\",\"font\":\"custom:hud_r{}\",\"shadow_color\":0}}",
+            text, i
+        ));
+    }
+    let json = format!("{{\"text\":\"\",\"extra\":[{}]}}", extra);
+    TextComponent::from_json(&json).unwrap_or_else(|_| TextComponent::text(""))
 }
 
-fn build_minimap_rows(player: &Player) -> Vec<String> {
+fn build_minimap_rows(player: &Player, arrow: char) -> Vec<String> {
     let pos = player.get_position();
     let px = pos.0.floor() as i32;
     let py = pos.1.floor() as i32;
@@ -514,8 +538,17 @@ fn build_minimap_rows(player: &Player) -> Vec<String> {
     let world = player.get_world();
     let palette = &*MINIMAP_PALETTE;
     let width = (MINIMAP_RADIUS * 2 + 1) as usize;
-    let mut rows = Vec::with_capacity(MINIMAP_ENTRY_COUNT);
+    let mut rows = Vec::with_capacity(MINIMAP_ROWS_COUNT);
 
+    // Ligne 0 : onglet "N" centre dans la largeur de 88 px.
+    let mut tab = String::new();
+    tab.push(MM_SPACE_36);
+    mm_push_glyph(&mut tab, MM_GLYPH_N_LEFT);
+    mm_push_glyph(&mut tab, MM_GLYPH_N_RIGHT);
+    tab.push(MM_SPACE_36);
+    rows.push(tab);
+
+    // Ligne 1 : bord haut du cadre.
     let mut top = String::new();
     mm_push_glyph(&mut top, MM_FRAME_TL);
     for _ in 0..width {
@@ -524,6 +557,7 @@ fn build_minimap_rows(player: &Player) -> Vec<String> {
     mm_push_glyph(&mut top, MM_FRAME_TR);
     rows.push(top);
 
+    // Lignes 2..10 : map 9x9.
     for dz in -MINIMAP_RADIUS..=MINIMAP_RADIUS {
         let mut row = String::new();
         mm_push_glyph(&mut row, MM_FRAME_LEFT);
@@ -542,7 +576,7 @@ fn build_minimap_rows(player: &Player) -> Vec<String> {
             if dx == 0 && dz == 0 {
                 mm_push_glyph(&mut row, tile);
                 row.push(MM_OFFSET_BACK8);
-                row.push(MM_GLYPH_ARROW);
+                row.push(arrow);
                 row.push(MM_OFFSET_NEG1);
             } else {
                 mm_push_glyph(&mut row, tile);
@@ -552,6 +586,7 @@ fn build_minimap_rows(player: &Player) -> Vec<String> {
         rows.push(row);
     }
 
+    // Ligne 11 : bord bas du cadre.
     let mut bottom = String::new();
     mm_push_glyph(&mut bottom, MM_FRAME_BL);
     for _ in 0..width {
@@ -562,79 +597,29 @@ fn build_minimap_rows(player: &Player) -> Vec<String> {
     rows
 }
 
-fn minimap_team_settings(prefix: TextComponent) -> TeamSettings {
-    TeamSettings {
-        display_name: TextComponent::text(""),
-        friendly_fire: false,
-        see_friendly_invisibles: false,
-        nametag_visibility: NametagVisibility::Always,
-        collision_rule: CollisionRule::Always,
-        color: NamedColor::White,
-        prefix,
-        suffix: TextComponent::text(""),
-    }
-}
-
 fn update_minimap(player: &Player) {
-    let Some(java) = player.as_java() else {
-        return;
-    };
     let pkey = player_key(player);
     let first = !MINIMAP_ACTIVE.lock().unwrap().contains(&pkey);
-    let rows = build_minimap_rows(player);
-    let sb = java.get_scoreboard();
-    if first && sb.has_objective(MINIMAP_OBJECTIVE) {
-        for i in 0..MINIMAP_ENTRY_COUNT {
-            sb.remove_team(&format!("mm{i}"));
-        }
-        sb.remove_objective(MINIMAP_OBJECTIVE);
-    }
-    if !sb.has_objective(MINIMAP_OBJECTIVE) {
-        let _ = sb.add_objective(
-            MINIMAP_OBJECTIVE,
-            minimap_title(),
-            RenderType::Integer,
-            Some(NumberFormat::Blank),
-        );
-    }
-    let _ = sb.set_display_slot(DisplaySlot::Sidebar, MINIMAP_OBJECTIVE);
-    for (i, row) in rows.iter().enumerate() {
-        let team = format!("mm{i}");
-        let key = "§r".repeat(i + 1);
-        let settings = minimap_team_settings(minimap_component(row));
-        if first {
-            let _ = sb.create_team(&team, settings);
-            sb.add_player_to_team(&team, &key);
-            sb.update_score(
-                &key,
-                MINIMAP_OBJECTIVE,
-                (MINIMAP_ENTRY_COUNT - i) as i32,
-                Some(NumberFormat::Blank),
-            );
-        } else {
-            sb.update_team(&team, settings);
-        }
-    }
+    let arrow = minimap_arrow_glyph(player.get_yaw());
+    let rows = build_minimap_rows(player, arrow);
+    let title = minimap_hud_component(&rows);
+    let id = player.get_id();
     if first {
+        player.send_bossbar_raw(id, 0, Some(title), 1.0, 6, 0, 0);
         MINIMAP_ACTIVE.lock().unwrap().insert(pkey);
         tracing::info!("CustomItems: mini-map activee pour {}", player.get_name());
+    } else {
+        player.send_bossbar_raw(id, 3, Some(title), 1.0, 6, 0, 0);
     }
 }
 
 fn clear_minimap(player: &Player) {
-    let Some(java) = player.as_java() else {
-        return;
-    };
     let pkey = player_key(player);
-    let sb = java.get_scoreboard();
-    if sb.has_objective(MINIMAP_OBJECTIVE) {
-        for i in 0..MINIMAP_ENTRY_COUNT {
-            sb.remove_team(&format!("mm{i}"));
-        }
-        sb.clear_display_slot(DisplaySlot::Sidebar);
-        sb.remove_objective(MINIMAP_OBJECTIVE);
+    let was_active = MINIMAP_ACTIVE.lock().unwrap().remove(&pkey);
+    if was_active {
+        let id = player.get_id();
+        player.send_bossbar_raw(id, 1, None, 1.0, 6, 0, 0);
     }
-    MINIMAP_ACTIVE.lock().unwrap().remove(&pkey);
 }
 
 /// `/custom minimap` : active ou desactive la mini-map HUD du joueur.
@@ -1603,7 +1588,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.9.1".into(),
+            version: "0.9.2".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
