@@ -22,6 +22,18 @@ if [ ! -f .migrated_031 ]; then
   touch .migrated_031
   echo "Migration terminee."
 fi
+# Reset complet des mondes (une seule fois).
+if [ ! -f .full_reset_v1 ]; then
+  if [ -d world ]; then
+    echo "Sauvegarde complete des mondes dans world_backup_full..."
+    if [ ! -d world_backup_full ]; then
+      cp -a world world_backup_full || exit 1
+    fi
+    rm -rf world
+  fi
+  touch .full_reset_v1
+  echo "Mondes reset : regeneration au demarrage."
+fi
 # Le monde volcano existant a ete genere avant le biome custom : on le regenere une fois.
 if [ ! -f .volcano_worker_v2 ]; then
   if [ -d world/volcano ]; then
