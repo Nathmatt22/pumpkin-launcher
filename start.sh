@@ -46,6 +46,18 @@ if [ ! -f .volcano_worker_v2 ]; then
   touch .volcano_worker_v2
   echo "Monde volcano pret a etre regenere avec le biome custom."
 fi
+# Regenere l'overworld une fois pour y appliquer le biome volcan (rayon 768 autour de 0,0).
+if [ ! -f .overworld_volcano_v1 ]; then
+  if [ -d world/dimensions/minecraft/overworld ]; then
+    echo "Sauvegarde de l'overworld dans world_backup_overworld_volcano..."
+    if [ ! -d world_backup_overworld_volcano ]; then
+      cp -a world/dimensions/minecraft/overworld world_backup_overworld_volcano || exit 1
+    fi
+    rm -rf world/dimensions/minecraft/overworld
+  fi
+  touch .overworld_volcano_v1
+  echo "Overworld pret a etre regenere avec le biome volcan."
+fi
 # Deploie le plugin custom depuis le depot a chaque demarrage.
 mkdir -p plugins
 cp -f deploy/plugins/customitems.wasm plugins/customitems.wasm

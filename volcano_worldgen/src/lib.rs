@@ -132,6 +132,7 @@ fn volcano_spawn(seed: i64) -> (f64, f64, f64) {
 
 struct VolcanoGenerator {
     seed: i64,
+    overworld: bool,
     volcano_biome: u8,
     stone: BlockStateId,
     basalt: BlockStateId,
@@ -183,8 +184,10 @@ impl WorldgenGenerator for VolcanoGenerator {
         let configured_ore = (config.len() >= 3)
             .then(|| u16::from_le_bytes([config[1], config[2]]))
             .filter(|&id| id != 0);
+        let overworld = config.get(3).copied().unwrap_or(0) == 1;
         Self {
             seed: seed as i64,
+            overworld,
             volcano_biome,
             stone: Self::resolve("minecraft:stone", &[]),
             basalt: Self::resolve("minecraft:basalt", &[("axis", "y")]),
@@ -215,6 +218,33 @@ impl WorldgenGenerator for VolcanoGenerator {
         let far_x = base_x + 16.0;
         let far_z = base_z + 16.0;
         let dist_max = (far_x * far_x + far_z * far_z).sqrt();
+        if self.overworld {
+            // Overlay dans l'overworld : garde les biomes vanilla hors du rayon volcan.
+            chunk.run_vanilla();
+            if dist_min > VOLCANO_BIOME_RADIUS {
+                return;
+            }
+            if dist_max <= VOLCANO_BIOME_RADIUS {
+                chunk.fill_biome_id(self.volcano_biome);
+                return;
+            }
+            let min_y = chunk.get_min_y();
+            let max_y = min_y + chunk.get_height() as i32;
+            for lx in (0..16u8).step_by(4) {
+                for lz in (0..16u8).step_by(4) {
+                    let wx = base_x + f64::from(lx) + 2.0;
+                    let wz = base_z + f64::from(lz) + 2.0;
+                    if (wx * wx + wz * wz).sqrt() <= VOLCANO_BIOME_RADIUS {
+                        let mut y = min_y;
+                        while y < max_y {
+                            chunk.set_biome_id(lx, y, lz, self.volcano_biome);
+                            y += 4;
+                        }
+                    }
+                }
+            }
+            return;
+        }
         let plains = Biome::Plains.id();
         if dist_max <= VOLCANO_BIOME_RADIUS {
             chunk.fill_biome_id(self.volcano_biome);
@@ -375,11 +405,17 @@ impl WorldgenGenerator for VolcanoGenerator {
     }
 
     fn find_spawn_position(&mut self) -> Option<(i32, i32, i32)> {
+        if self.overworld {
+            return None;
+        }
         let (x, y, z) = volcano_spawn(self.seed);
         Some((x as i32, y as i32, z as i32))
     }
 
     fn structure_surface(&mut self, x: i32, z: i32) -> Option<i32> {
+        if self.overworld {
+            return None;
+        }
         let (top, _, _, _) = terrain_at(f64::from(x), f64::from(z), self.seed);
         Some(top)
     }
@@ -389,6 +425,9 @@ impl WorldgenGenerator for VolcanoGenerator {
         let z = f64::from(z);
         if (x * x + z * z).sqrt() <= VOLCANO_BIOME_RADIUS {
             Some(self.volcano_biome)
+        } else if self.overworld {
+            // Laisse le biome vanilla et la source vanilla pour les structures.
+            None
         } else {
             Some(Biome::Plains.id())
         }

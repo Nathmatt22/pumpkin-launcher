@@ -134,7 +134,7 @@ index baf111f..89cdf01 100644
          self.step_to_biomes_with_vanilla(chunk, None, None);
      }
 diff --git a/crates/pumpkin-world/src/generation/generator/biome_finder.rs b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
-index 50d157d..2e63180 100644
+index 50d157d..843d9c9 100644
 --- a/crates/pumpkin-world/src/generation/generator/biome_finder.rs
 +++ b/crates/pumpkin-world/src/generation/generator/biome_finder.rs
 @@ -6,7 +6,7 @@ use crate::biome::BiomeSupplier;
@@ -146,7 +146,7 @@ index 50d157d..2e63180 100644
  
  /// Finds the closest position whose sampled biome id is contained in
  /// `targets`, mirroring vanilla's `BiomeSource.findClosestBiome3d`.
-@@ -63,6 +63,138 @@ pub fn find_closest_biome_3d(
+@@ -63,6 +63,162 @@ pub fn find_closest_biome_3d(
      }
  }
  
@@ -192,32 +192,56 @@ index 50d157d..2e63180 100644
 +                )
 +            })
 +            .map(|(pos, biome)| (pos, biome.id)),
-+        WorldGenerator::Hybrid(hybrid) => hybrid
-+            .base
-+            .as_deref()
-+            .and_then(|base| {
-+                find_with_custom_sampler(
-+                    base,
-+                    origin,
-+                    targets,
-+                    horizontal_radius,
-+                    horizontal_step,
-+                    vertical_step,
-+                )
-+            })
-+            .or_else(|| {
-+                hybrid.vanilla.as_deref().and_then(|generator| {
-+                    find_in_noise_world(
-+                        generator,
-+                        origin,
-+                        targets,
-+                        horizontal_radius,
-+                        horizontal_step,
-+                        vertical_step,
-+                    )
++        WorldGenerator::Hybrid(hybrid) => {
++            let custom_target = targets
++                .iter()
++                .any(|&id| crate::biome::custom::name(id).is_some());
++            let search_vanilla = || {
++                hybrid
++                    .vanilla
++                    .as_deref()
++                    .and_then(|generator| {
++                        find_in_noise_world(
++                            generator,
++                            origin,
++                            targets,
++                            horizontal_radius,
++                            horizontal_step,
++                            vertical_step,
++                        )
++                    })
++                    .map(|(pos, biome)| (pos, biome.id))
++            };
++            if custom_target {
++                hybrid
++                    .base
++                    .as_deref()
++                    .and_then(|base| {
++                        find_with_custom_sampler(
++                            base,
++                            origin,
++                            targets,
++                            horizontal_radius,
++                            horizontal_step,
++                            vertical_step,
++                        )
++                    })
++                    .or_else(search_vanilla)
++            } else {
++                search_vanilla().or_else(|| {
++                    hybrid.base.as_deref().and_then(|base| {
++                        find_with_custom_sampler(
++                            base,
++                            origin,
++                            targets,
++                            horizontal_radius,
++                            horizontal_step,
++                            vertical_step,
++                        )
++                    })
 +                })
-+                .map(|(pos, biome)| (pos, biome.id))
-+            }),
++            }
++        }
 +        WorldGenerator::Custom(base) => find_with_custom_sampler(
 +            base.as_ref(),
 +            origin,

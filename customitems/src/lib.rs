@@ -1004,6 +1004,53 @@ async fn ensure_volcano_world(server: &Server) -> Option<World> {
     }
 }
 
+/// Applique le biome volcan a l'overworld principal : biomes vanilla partout
+/// sauf dans un rayon de 768 blocs autour de 0,0, terrain vanilla conserve.
+async fn ensure_overworld_volcano(server: &Server) {
+    let cfg = current_config();
+    let Some(biome_id) = *VOLCANO_BIOME_ID.read().unwrap() else {
+        tracing::warn!("CustomItems: biome custom indisponible, overworld non modifie");
+        return;
+    };
+    let Some(world) = server
+        .get_all_worlds()
+        .into_iter()
+        .find(|w| w.get_name() != cfg.volcano.world && w.get_dimension() == "minecraft:overworld")
+    else {
+        tracing::warn!("CustomItems: overworld principal introuvable");
+        return;
+    };
+    let ore = current_blocks()
+        .into_iter()
+        .find(|b| b.id == "ruby_ore")
+        .map(|b| b.state_id)
+        .unwrap_or(0);
+    let mut config = vec![biome_id];
+    config.extend_from_slice(&ore.to_le_bytes());
+    config.push(1); // mode overlay overworld
+    let phases = GeneratorPhases {
+        biomes: PhaseMode::Custom,
+        noise: PhaseMode::Vanilla,
+        surface: PhaseMode::Vanilla,
+        carvers: PhaseMode::Vanilla,
+        features: PhaseMode::Vanilla,
+        vanilla_structures: true,
+    };
+    match world
+        .set_worldgen_worker(VOLCANO_WORKER_WASM.to_vec(), config, phases)
+        .await
+    {
+        Ok(()) => tracing::info!(
+            "CustomItems: biome volcan actif dans l'overworld '{}' (rayon 768, terrain vanilla)",
+            world.get_name()
+        ),
+        Err(err) => tracing::warn!(
+            "CustomItems: impossible d'activer le biome volcan dans l'overworld: {}",
+            err
+        ),
+    }
+}
+
 /// `/custom volcano` : teleporte le joueur dans le monde volcanique.
 struct VolcanoCmd;
 
@@ -1047,7 +1094,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.6.0".into(),
+            version: "0.7.0".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
@@ -1144,6 +1191,7 @@ impl Plugin for CustomItems {
         let server = context.get_server();
         register_volcano_biome(&server, &current_config().volcano.biome);
         let _ = ensure_volcano_world(&server).await;
+        ensure_overworld_volcano(&server).await;
         tracing::info!("CustomItems: commande /custom et evenements enregistres");
         Ok(())
     }
