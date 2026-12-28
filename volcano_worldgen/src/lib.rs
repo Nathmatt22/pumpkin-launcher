@@ -214,23 +214,19 @@ impl VolcanoGenerator {
                 return self.obsidian;
             }
             let roll = hash2(wx, wz, self.seed ^ 91) % 100;
-            return if roll < 50 {
+            return if roll < 60 {
                 self.obsidian
-            } else if roll < 68 {
-                self.calcite
-            } else if roll < 95 {
+            } else if roll < 92 {
                 self.stone
             } else {
                 self.magma
             };
         }
         let roll = hash2(wx, wz, self.seed ^ 77) % 100;
-        if roll < 55 {
+        if roll < 68 {
             self.stone
-        } else if roll < 75 {
+        } else if roll < 93 {
             self.obsidian
-        } else if roll < 95 {
-            self.calcite
         } else {
             self.magma
         }
@@ -337,12 +333,16 @@ impl VolcanoGenerator {
                     for y in (top - 4)..=(top - 2) {
                         set(y, self.obsidian);
                     }
+                } else if let Some(depth) = self.calcite_vein(wx, wz)
+                    && !(info.in_cone && info.d < VOLCANO_CRATER + 2.0)
+                {
+                    for y in (top - depth + 1)..=top {
+                        set(y, self.calcite);
+                    }
                 } else {
                     let surface = self.top_block(wx, wz, info.d, info.in_cone);
                     set(top, surface);
-                    let second = if hash2(wx, wz, self.seed ^ 0xCA1C) % 5 == 0 {
-                        self.calcite
-                    } else if info.in_cone {
+                    let second = if info.in_cone {
                         self.obsidian
                     } else {
                         self.stone
@@ -352,6 +352,24 @@ impl VolcanoGenerator {
                 }
                 chunk.set_column_blocks(lx, lz, min_y, &column);
             }
+        }
+    }
+
+    /// Gros filon de calcite : tache de plusieurs blocs de large, 4 a 8 blocs de profondeur.
+    /// Retourne la profondeur du filon, ou None hors filon.
+    fn calcite_vein(&self, wx: i32, wz: i32) -> Option<i32> {
+        let wx_f = f64::from(wx);
+        let wz_f = f64::from(wz);
+        let large = value_noise(wx_f / 52.0, wz_f / 52.0, self.seed ^ 0x0000_CA1C);
+        let small = value_noise(
+            wx_f / 23.0 + 5.1,
+            wz_f / 23.0 - 9.4,
+            self.seed ^ 0x0000_CA1D,
+        );
+        if large * 0.78 + small * 0.22 > 0.62 {
+            Some(4 + (hash2(wx, wz, self.seed ^ 0xCA1E) % 5) as i32)
+        } else {
+            None
         }
     }
 }
@@ -564,6 +582,12 @@ impl WorldgenGenerator for VolcanoGenerator {
                         }
                         for y in (top - 6)..lava_bottom {
                             set(y, self.obsidian);
+                        }
+                    } else if let Some(depth) = self.calcite_vein(wx, wz)
+                        && !(in_cone && d < VOLCANO_CRATER + 2.0)
+                    {
+                        for y in (top - depth + 1)..=top {
+                            set(y, self.calcite);
                         }
                     } else if in_cone {
                         set(top, surface);
