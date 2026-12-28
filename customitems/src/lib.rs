@@ -25,12 +25,14 @@ use pumpkin_plugin_api::{
             Arg, ArgumentType, Command, CommandError, CommandNode, CommandSender,
             CommandSuggestion, CommandSuggestions, ConsumedArgs, StringType, SuggestionRequest,
         },
-        common::GameMode,
+        common::{GameMode, NamedColor},
         event::InteractAction,
         gui::Gui,
         permission::{Permission, PermissionDefault, PermissionLevel},
         player::{JavaResourcePack, Player},
-        scoreboard::{DisplaySlot, NumberFormat, RenderType},
+        scoreboard::{
+            CollisionRule, DisplaySlot, NametagVisibility, NumberFormat, RenderType, TeamSettings,
+        },
         uuid::Uuid,
         server::{CustomBiomeConfig, Dimension},
         world::{
@@ -275,20 +277,48 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
 
 // ------------------------------------------------------------- mini-map HUD
 
-/// Mini-map dans la barre laterale (scoreboard) : 13x13 blocs autour du joueur.
+/// Mini-map HUD dessinee avec la police custom du resource pack (scoreboard).
 const MINIMAP_OBJECTIVE: &str = "customitems_minimap";
-const MINIMAP_RADIUS: i32 = 6;
+const MINIMAP_RADIUS: i32 = 4;
+const MINIMAP_ENTRY_COUNT: usize = 11; // bord haut + 9 lignes de map + bord bas
+const MM_OFFSET_NEG1: char = '\u{E100}';
+const MM_OFFSET_BACK8: char = '\u{E101}';
+const MM_GLYPH_ARROW: char = '\u{E0F0}';
+const MM_GLYPH_N_LEFT: char = '\u{E0F1}';
+const MM_GLYPH_N_RIGHT: char = '\u{E0F2}';
+const MM_FRAME_TL: char = '\u{E020}';
+const MM_FRAME_TOP: char = '\u{E021}';
+const MM_FRAME_TR: char = '\u{E022}';
+const MM_FRAME_LEFT: char = '\u{E023}';
+const MM_FRAME_RIGHT: char = '\u{E024}';
+const MM_FRAME_BL: char = '\u{E025}';
+const MM_FRAME_BOTTOM: char = '\u{E026}';
+const MM_FRAME_BR: char = '\u{E027}';
+
+const MM_CAT_GRASS: u8 = 0;
+const MM_CAT_FOREST: u8 = 1;
+const MM_CAT_WATER: u8 = 2;
+const MM_CAT_LAVA: u8 = 3;
+const MM_CAT_SAND: u8 = 4;
+const MM_CAT_DIRT: u8 = 5;
+const MM_CAT_STONE: u8 = 6;
+const MM_CAT_DEEP: u8 = 7;
+const MM_CAT_BLACK: u8 = 8;
+const MM_CAT_SNOW: u8 = 9;
+const MM_CAT_FLOWER: u8 = 10;
+const MM_CAT_RUBY: u8 = 11;
+const MM_CAT_EMERALD: u8 = 12;
+const MM_CAT_UNKNOWN: u8 = 13;
 
 static MINIMAP_DISABLED: LazyLock<Mutex<HashSet<(u64, u64)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
-/// Lignes actuellement affichees par joueur, pour supprimer les anciennes lignes.
-static MINIMAP_ROWS: LazyLock<Mutex<HashMap<(u64, u64), Vec<String>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Etat de bloc -> code couleur legacy pour la mini-map (construit une fois).
-static MINIMAP_PALETTE: LazyLock<HashMap<u16, &'static str>> =
-    LazyLock::new(build_minimap_palette);
+/// Joueurs dont la mini-map a deja ete initialisee (objectif + equipes).
+static MINIMAP_ACTIVE: LazyLock<Mutex<HashSet<(u64, u64)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Etat de bloc -> categorie de tuile pour la mini-map (construit une fois).
+static MINIMAP_PALETTE: LazyLock<HashMap<u16, u8>> = LazyLock::new(build_minimap_palette);
 
-fn minimap_block_color(name: &str, map_color: u8, is_solid: bool) -> Option<&'static str> {
+fn minimap_block_category(name: &str, map_color: u8, is_solid: bool) -> Option<u8> {
     let n = name.strip_prefix("minecraft:").unwrap_or(name);
     if matches!(n, "air" | "cave_air" | "void_air") {
         return None;
@@ -304,48 +334,34 @@ fn minimap_block_color(name: &str, map_color: u8, is_solid: bool) -> Option<&'st
         return None;
     }
     if water_like || n.contains("water") {
-        return Some("§9");
+        return Some(MM_CAT_WATER);
     }
     if lava_like || matches!(n, "magma_block" | "fire" | "soul_fire") {
-        return Some("§c");
+        return Some(MM_CAT_LAVA);
     }
-    if n.contains("obsidian") {
-        return Some("§5");
-    }
-    if n.contains("blackstone") || n == "coal_block" || n.contains("coal_ore") {
-        return Some("§0");
+    if n.contains("obsidian") || n.contains("blackstone") || n == "coal_block" || n.contains("coal_ore")
+    {
+        return Some(MM_CAT_BLACK);
     }
     if n.contains("deepslate") || n.contains("basalt") || n.contains("netherrack") {
-        return Some("§8");
+        return Some(MM_CAT_DEEP);
     }
-    if n.contains("ice") || n.contains("powder_snow") {
-        return Some("§b");
-    }
-    if n.contains("snow") || n.contains("calcite") || n.contains("quartz") {
-        return Some("§f");
+    if n.contains("ice")
+        || n.contains("powder_snow")
+        || n.contains("snow")
+        || n.contains("calcite")
+        || n.contains("quartz")
+    {
+        return Some(MM_CAT_SNOW);
     }
     if n.contains("sand") || n.contains("gravel") {
-        return Some("§e");
+        return Some(MM_CAT_SAND);
     }
     if n == "grass_block" || n.contains("moss") || n == "dirt_path" || n.contains("farmland") {
-        return Some("§a");
+        return Some(MM_CAT_GRASS);
     }
     if n.contains("leaves") || n.contains("vine") || n.contains("grass") || n.contains("fern") {
-        return Some("§2");
-    }
-    if n.contains("dirt") || n.contains("podzol") || n.contains("mud") || n.contains("clay") {
-        return Some("§6");
-    }
-    if n.contains("log")
-        || n.contains("wood")
-        || n.contains("planks")
-        || n.contains("stem")
-        || n.contains("chest")
-        || n.contains("crafting_table")
-        || n.contains("barrel")
-        || n.contains("bookshelf")
-    {
-        return Some("§6");
+        return Some(MM_CAT_FOREST);
     }
     if n.contains("flower")
         || n.contains("tulip")
@@ -358,133 +374,251 @@ fn minimap_block_color(name: &str, map_color: u8, is_solid: bool) -> Option<&'st
         || n.contains("rose")
         || n.contains("peony")
     {
-        return Some("§d");
+        return Some(MM_CAT_FLOWER);
     }
     if n.contains("emerald") {
-        return Some("§a");
+        return Some(MM_CAT_EMERALD);
     }
     if n.contains("diamond") {
-        return Some("§b");
+        return Some(MM_CAT_SNOW);
     }
     if n.contains("gold") || n.contains("glowstone") || n.contains("torch") {
-        return Some("§e");
+        return Some(MM_CAT_SAND);
     }
-    if n.contains("copper") {
-        return Some("§6");
+    if n.contains("dirt")
+        || n.contains("podzol")
+        || n.contains("mud")
+        || n.contains("clay")
+        || n.contains("log")
+        || n.contains("wood")
+        || n.contains("planks")
+        || n.contains("stem")
+        || n.contains("chest")
+        || n.contains("crafting_table")
+        || n.contains("barrel")
+        || n.contains("bookshelf")
+        || n.contains("copper")
+    {
+        return Some(MM_CAT_DIRT);
     }
-    if n.contains("stone") || n.contains("cobble") || n.contains("andesite") || n.contains("tuff") {
-        return Some("§7");
-    }
-    if n.contains("iron") || n.contains("diorite") || n.contains("granite") {
-        return Some("§f");
+    if n.contains("stone")
+        || n.contains("cobble")
+        || n.contains("andesite")
+        || n.contains("tuff")
+        || n.contains("iron")
+        || n.contains("diorite")
+        || n.contains("granite")
+    {
+        return Some(MM_CAT_STONE);
     }
     // Repli sur la couleur de carte vanilla (base = map_color / 4).
     Some(match map_color / 4 {
-        1 | 7 | 19 => "§a",
-        2 | 18 => "§e",
-        3 | 8 | 14 => "§f",
-        4 => "§c",
-        5 | 17 => "§b",
-        10 | 13 | 15 | 24 | 25 | 26 => "§6",
-        12 => "§9",
-        16 | 20 => "§d",
-        23 => "§3",
-        _ => "§7",
+        1 | 7 | 19 => MM_CAT_GRASS,
+        2 | 18 => MM_CAT_SAND,
+        3 | 8 | 14 => MM_CAT_SNOW,
+        4 => MM_CAT_LAVA,
+        5 | 17 | 23 => MM_CAT_WATER,
+        6 | 9 | 11 | 21 | 22 => MM_CAT_STONE,
+        10 | 13 | 15 | 24 | 25 | 26 => MM_CAT_DIRT,
+        12 => MM_CAT_WATER,
+        16 | 20 => MM_CAT_FLOWER,
+        _ => MM_CAT_UNKNOWN,
     })
 }
 
-fn build_minimap_palette() -> HashMap<u16, &'static str> {
+fn build_minimap_palette() -> HashMap<u16, u8> {
     let mut palette = HashMap::new();
     for block in get_all_blocks() {
-        let Some(code) = minimap_block_color(&block.name, block.map_color, block.is_solid) else {
+        let Some(cat) = minimap_block_category(&block.name, block.map_color, block.is_solid) else {
             continue;
         };
         for state_id in block.state_ids {
-            palette.insert(state_id, code);
+            palette.insert(state_id, cat);
         }
     }
     // Etats des blocs custom (furnace / purpur_pillar detournes).
-    palette.insert(6884, "§c"); // ruby_block
-    palette.insert(6890, "§a"); // emerald_block
-    palette.insert(17520, "§d"); // ruby_ore
+    palette.insert(6884, MM_CAT_RUBY); // ruby_block
+    palette.insert(6890, MM_CAT_EMERALD); // emerald_block
+    palette.insert(17520, MM_CAT_RUBY); // ruby_ore
     palette
 }
 
-fn update_minimap(player: &Player) {
-    let Some(java) = player.as_java() else {
-        return;
-    };
+fn minimap_tile_glyph(cat: u8, bx: i32, bz: i32) -> char {
+    match cat {
+        MM_CAT_GRASS => {
+            if bx.wrapping_add(bz.wrapping_mul(3)) & 1 == 0 {
+                '\u{E000}'
+            } else {
+                '\u{E001}'
+            }
+        }
+        MM_CAT_FOREST => {
+            if bx.wrapping_mul(5).wrapping_add(bz) & 1 == 0 {
+                '\u{E002}'
+            } else {
+                '\u{E003}'
+            }
+        }
+        MM_CAT_WATER => {
+            if bx.wrapping_add(bz.wrapping_mul(7)) & 1 == 0 {
+                '\u{E004}'
+            } else {
+                '\u{E005}'
+            }
+        }
+        MM_CAT_LAVA => '\u{E006}',
+        MM_CAT_SAND => '\u{E007}',
+        MM_CAT_DIRT => '\u{E008}',
+        MM_CAT_STONE => {
+            if bx.wrapping_add(bz.wrapping_mul(5)) & 1 == 0 {
+                '\u{E009}'
+            } else {
+                '\u{E00A}'
+            }
+        }
+        MM_CAT_DEEP => '\u{E00B}',
+        MM_CAT_BLACK => '\u{E00C}',
+        MM_CAT_SNOW => '\u{E00D}',
+        MM_CAT_FLOWER => '\u{E00E}',
+        MM_CAT_RUBY => '\u{E00F}',
+        MM_CAT_EMERALD => '\u{E010}',
+        _ => '\u{E011}',
+    }
+}
+
+fn mm_push_glyph(out: &mut String, glyph: char) {
+    out.push(glyph);
+    out.push(MM_OFFSET_NEG1);
+}
+
+fn minimap_component(text: &str) -> TextComponent {
+    let json = format!(
+        "{{\"text\":\"{}\",\"font\":\"custom:hud\",\"shadow_color\":0}}",
+        text
+    );
+    TextComponent::from_json(&json).unwrap_or_else(|_| TextComponent::text(text))
+}
+
+fn minimap_title() -> TextComponent {
+    let mut title = String::new();
+    mm_push_glyph(&mut title, MM_GLYPH_N_LEFT);
+    mm_push_glyph(&mut title, MM_GLYPH_N_RIGHT);
+    minimap_component(&title)
+}
+
+fn build_minimap_rows(player: &Player) -> Vec<String> {
     let pos = player.get_position();
     let px = pos.0.floor() as i32;
     let py = pos.1.floor() as i32;
     let pz = pos.2.floor() as i32;
     let world = player.get_world();
     let palette = &*MINIMAP_PALETTE;
-    let mut rows = Vec::with_capacity((MINIMAP_RADIUS * 2 + 2) as usize);
+    let width = (MINIMAP_RADIUS * 2 + 1) as usize;
+    let mut rows = Vec::with_capacity(MINIMAP_ENTRY_COUNT);
+
+    let mut top = String::new();
+    mm_push_glyph(&mut top, MM_FRAME_TL);
+    for _ in 0..width {
+        mm_push_glyph(&mut top, MM_FRAME_TOP);
+    }
+    mm_push_glyph(&mut top, MM_FRAME_TR);
+    rows.push(top);
+
     for dz in -MINIMAP_RADIUS..=MINIMAP_RADIUS {
-        let mut row = String::with_capacity(((MINIMAP_RADIUS * 2 + 1) * 8) as usize);
+        let mut row = String::new();
+        mm_push_glyph(&mut row, MM_FRAME_LEFT);
         for dx in -MINIMAP_RADIUS..=MINIMAP_RADIUS {
-            if dx == 0 && dz == 0 {
-                row.push_str("§f█");
-                continue;
-            }
-            let mut code = "§8";
+            let bx = px + dx;
+            let bz = pz + dz;
+            let mut cat = MM_CAT_UNKNOWN;
             for y in ((py - 16)..=(py + 8)).rev() {
-                let state_id = world.get_block_state_id(BlockPos {
-                    x: px + dx,
-                    y,
-                    z: pz + dz,
-                });
+                let state_id = world.get_block_state_id(BlockPos { x: bx, y, z: bz });
                 if let Some(found) = palette.get(&state_id) {
-                    code = found;
+                    cat = *found;
                     break;
                 }
             }
-            row.push_str(code);
-            row.push('█');
+            let tile = minimap_tile_glyph(cat, bx, bz);
+            if dx == 0 && dz == 0 {
+                mm_push_glyph(&mut row, tile);
+                row.push(MM_OFFSET_BACK8);
+                row.push(MM_GLYPH_ARROW);
+                row.push(MM_OFFSET_NEG1);
+            } else {
+                mm_push_glyph(&mut row, tile);
+            }
         }
+        mm_push_glyph(&mut row, MM_FRAME_RIGHT);
         rows.push(row);
     }
-    rows.push(format!(
-        "§7X §f{} §8| §7Y §f{} §8| §7Z §f{}",
-        px, py, pz
-    ));
-    // Cle unique par ligne : codes de formatage invisibles en fin de ligne.
-    let keys: Vec<String> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| format!("{}{}", row, "§r".repeat(i + 1)))
-        .collect();
+
+    let mut bottom = String::new();
+    mm_push_glyph(&mut bottom, MM_FRAME_BL);
+    for _ in 0..width {
+        mm_push_glyph(&mut bottom, MM_FRAME_BOTTOM);
+    }
+    mm_push_glyph(&mut bottom, MM_FRAME_BR);
+    rows.push(bottom);
+    rows
+}
+
+fn minimap_team_settings(prefix: TextComponent) -> TeamSettings {
+    TeamSettings {
+        display_name: TextComponent::text(""),
+        friendly_fire: false,
+        see_friendly_invisibles: false,
+        nametag_visibility: NametagVisibility::Always,
+        collision_rule: CollisionRule::Always,
+        color: NamedColor::White,
+        prefix,
+        suffix: TextComponent::text(""),
+    }
+}
+
+fn update_minimap(player: &Player) {
+    let Some(java) = player.as_java() else {
+        return;
+    };
     let pkey = player_key(player);
+    let first = !MINIMAP_ACTIVE.lock().unwrap().contains(&pkey);
+    let rows = build_minimap_rows(player);
     let sb = java.get_scoreboard();
-    let first = !MINIMAP_ROWS.lock().unwrap().contains_key(&pkey);
+    if first && sb.has_objective(MINIMAP_OBJECTIVE) {
+        for i in 0..MINIMAP_ENTRY_COUNT {
+            sb.remove_team(&format!("mm{i}"));
+        }
+        sb.remove_objective(MINIMAP_OBJECTIVE);
+    }
     if !sb.has_objective(MINIMAP_OBJECTIVE) {
         let _ = sb.add_objective(
             MINIMAP_OBJECTIVE,
-            TextComponent::from_legacy_string("§6§lMINI-MAP"),
+            minimap_title(),
             RenderType::Integer,
             Some(NumberFormat::Blank),
         );
     }
     let _ = sb.set_display_slot(DisplaySlot::Sidebar, MINIMAP_OBJECTIVE);
-    if let Some(old) = MINIMAP_ROWS.lock().unwrap().get(&pkey) {
-        for key in old {
-            sb.remove_score(key, MINIMAP_OBJECTIVE);
+    for (i, row) in rows.iter().enumerate() {
+        let team = format!("mm{i}");
+        let key = "§r".repeat(i + 1);
+        let settings = minimap_team_settings(minimap_component(row));
+        if first {
+            let _ = sb.create_team(&team, settings);
+            sb.add_player_to_team(&team, &key);
+            sb.update_score(
+                &key,
+                MINIMAP_OBJECTIVE,
+                (MINIMAP_ENTRY_COUNT - i) as i32,
+                Some(NumberFormat::Blank),
+            );
+        } else {
+            sb.update_team(&team, settings);
         }
     }
-    let total = keys.len() as i32;
-    for (i, key) in keys.iter().enumerate() {
-        sb.update_score(
-            key,
-            MINIMAP_OBJECTIVE,
-            total - i as i32,
-            Some(NumberFormat::Blank),
-        );
-    }
     if first {
+        MINIMAP_ACTIVE.lock().unwrap().insert(pkey);
         tracing::info!("CustomItems: mini-map activee pour {}", player.get_name());
     }
-    MINIMAP_ROWS.lock().unwrap().insert(pkey, keys);
 }
 
 fn clear_minimap(player: &Player) {
@@ -493,13 +627,14 @@ fn clear_minimap(player: &Player) {
     };
     let pkey = player_key(player);
     let sb = java.get_scoreboard();
-    if let Some(old) = MINIMAP_ROWS.lock().unwrap().remove(&pkey) {
-        for key in old {
-            sb.remove_score(&key, MINIMAP_OBJECTIVE);
+    if sb.has_objective(MINIMAP_OBJECTIVE) {
+        for i in 0..MINIMAP_ENTRY_COUNT {
+            sb.remove_team(&format!("mm{i}"));
         }
+        sb.clear_display_slot(DisplaySlot::Sidebar);
+        sb.remove_objective(MINIMAP_OBJECTIVE);
     }
-    sb.clear_display_slot(DisplaySlot::Sidebar);
-    sb.remove_objective(MINIMAP_OBJECTIVE);
+    MINIMAP_ACTIVE.lock().unwrap().remove(&pkey);
 }
 
 /// `/custom minimap` : active ou desactive la mini-map HUD du joueur.
@@ -1468,7 +1603,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.9.0".into(),
+            version: "0.9.1".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
