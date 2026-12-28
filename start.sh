@@ -23,15 +23,18 @@ if [ ! -f .migrated_031 ]; then
   echo "Migration terminee."
 fi
 # Le monde volcano existant a ete genere avant le biome custom : on le regenere une fois.
-if [ ! -f .volcano_worker_v1 ]; then
+if [ ! -f .volcano_worker_v2 ]; then
   if [ -d world/volcano ]; then
     echo "Sauvegarde de l'ancien monde volcano (biome basalt_deltas)..."
-    if [ ! -d world/volcano_backup_basalt ]; then
-      cp -a world/volcano world/volcano_backup_basalt || exit 1
+    if [ ! -d world/volcano_backup_basalt2 ]; then
+      cp -a world/volcano world/volcano_backup_basalt2 || exit 1
     fi
     rm -rf world/volcano
   fi
-  touch .volcano_worker_v1
+  touch .volcano_worker_v2
   echo "Monde volcano pret a etre regenere avec le biome custom."
 fi
+# Deploie le plugin custom depuis le depot a chaque demarrage.
+mkdir -p plugins
+cp -f deploy/plugins/customitems.wasm plugins/customitems.wasm
 exec ./pumpkin
