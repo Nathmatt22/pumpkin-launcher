@@ -279,14 +279,17 @@ const MINIMAP_ROWS_COUNT: usize = 12; // onglet N + bord haut + 9 lignes + bord 
 const MM_OFFSET_NEG1: char = '\u{E100}';
 const MM_OFFSET_BACK8: char = '\u{E101}';
 const MM_ROW_RESET: char = '\u{E102}';
-const MM_LEAD_SHIFT: char = '\u{E103}';
 const MM_SPACE_36: char = '\u{E104}';
-const MM_GLYPH_UP: char = '\u{E0F0}';
 const MM_GLYPH_N_LEFT: char = '\u{E0F1}';
 const MM_GLYPH_N_RIGHT: char = '\u{E0F2}';
-const MM_GLYPH_RIGHT: char = '\u{E0F3}';
-const MM_GLYPH_DOWN: char = '\u{E0F4}';
-const MM_GLYPH_LEFT: char = '\u{E0F5}';
+const MM_GLYPH_UP: char = '\u{E0F0}';
+const MM_GLYPH_UP_RIGHT: char = '\u{E0F3}';
+const MM_GLYPH_RIGHT: char = '\u{E0F4}';
+const MM_GLYPH_DOWN_RIGHT: char = '\u{E0F5}';
+const MM_GLYPH_DOWN: char = '\u{E0F6}';
+const MM_GLYPH_DOWN_LEFT: char = '\u{E0F7}';
+const MM_GLYPH_LEFT: char = '\u{E0F8}';
+const MM_GLYPH_UP_LEFT: char = '\u{E0F9}';
 const MM_FRAME_TL: char = '\u{E020}';
 const MM_FRAME_TOP: char = '\u{E021}';
 const MM_FRAME_TR: char = '\u{E022}';
@@ -492,17 +495,20 @@ fn mm_push_glyph(out: &mut String, glyph: char) {
     out.push(MM_OFFSET_NEG1);
 }
 
-/// Fleche orientee selon le yaw Minecraft (0 = sud, 90 = ouest, 180 = nord, 270 = est).
+/// Fleche orientee selon le yaw Minecraft (8 directions, 0 = sud, 90 = ouest,
+/// 180 = nord, 270 = est).
 fn minimap_arrow_glyph(yaw: f32) -> char {
     let yaw = yaw.rem_euclid(360.0);
-    if yaw >= 315.0 || yaw < 45.0 {
-        MM_GLYPH_DOWN
-    } else if yaw < 135.0 {
-        MM_GLYPH_LEFT
-    } else if yaw < 225.0 {
-        MM_GLYPH_UP
-    } else {
-        MM_GLYPH_RIGHT
+    let sector = (((yaw + 22.5) / 45.0).floor() as i32) % 8;
+    match sector {
+        0 => MM_GLYPH_DOWN,       // sud
+        1 => MM_GLYPH_DOWN_LEFT,  // sud-ouest
+        2 => MM_GLYPH_LEFT,       // ouest
+        3 => MM_GLYPH_UP_LEFT,    // nord-ouest
+        4 => MM_GLYPH_UP,         // nord
+        5 => MM_GLYPH_UP_RIGHT,   // nord-est
+        6 => MM_GLYPH_RIGHT,      // est
+        _ => MM_GLYPH_DOWN_RIGHT, // sud-est
     }
 }
 
@@ -513,15 +519,13 @@ fn minimap_hud_component(rows: &[String]) -> TextComponent {
             extra.push(',');
         }
         let mut text = String::new();
-        if i == 0 {
-            text.push(MM_LEAD_SHIFT);
-        }
         text.push_str(row);
         if i + 1 < rows.len() {
             text.push(MM_ROW_RESET);
         }
+        // #0000C8 = marqueur du shader text.vsh qui ancre le HUD en haut a droite.
         extra.push_str(&format!(
-            "{{\"text\":\"{}\",\"font\":\"custom:hud_r{}\",\"shadow_color\":0}}",
+            "{{\"text\":\"{}\",\"font\":\"custom:hud_r{}\",\"color\":\"#0000C8\",\"shadow_color\":0}}",
             text, i
         ));
     }
@@ -1587,7 +1591,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.9.3".into(),
+            version: "0.9.4".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
