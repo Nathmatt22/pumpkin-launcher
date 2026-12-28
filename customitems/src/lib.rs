@@ -15,9 +15,12 @@ use pumpkin_plugin_api::{
     Server, TextComponent,
     commands::{CommandHandler, CommandSuggestionHandler},
     events::{
-        BlockBreakEvent, BlockPlaceEvent, BlockRedstoneEvent, EventHandler, EventRef,
-        InventoryClickEvent, InventoryCloseEvent, NotePlayEvent, PlayerInteractEvent,
+        BlockBreakEvent, BlockPlaceEvent, BlockRedstoneEvent, DialogClickActionEvent, EventHandler,
+        EventRef, InventoryClickEvent, InventoryCloseEvent, NotePlayEvent, PlayerInteractEvent,
         PlayerJoinEvent,
+    },
+    java_dialog::{
+        Action, ActionButton, AfterAction, CustomClickAction, Dialog, DialogBody, DialogType,
     },
     host::{
         command::{
@@ -1051,6 +1054,109 @@ async fn ensure_overworld_volcano(server: &Server) {
     }
 }
 
+/// `/custom menu` : exemple de menu custom avec un Dialog vanilla (26.4+).
+struct MenuDialogCmd;
+
+impl CommandHandler for MenuDialogCmd {
+    async fn handle(
+        &self,
+        sender: CommandSender,
+        _server: Server,
+        _args: ConsumedArgs,
+    ) -> std::result::Result<i32, CommandError> {
+        let Some(player) = sender.as_player() else {
+            return Err(CommandError::CommandFailed(TextComponent::text(
+                "Commande joueur uniquement.",
+            )));
+        };
+        let dialog = Dialog {
+            title: TextComponent::from_legacy_string("§6§lMenu CustomItems"),
+            type_: DialogType::MultiAction,
+            body: vec![
+                DialogBody::PlainMessage(TextComponent::from_legacy_string(
+                    "§7Bienvenue sur le serveur.\n§eChoisis une action ci-dessous :",
+                )),
+                DialogBody::PlainMessage(TextComponent::from_legacy_string(
+                    "§7Ceci est un exemple de Dialog vanilla, sans mod client.",
+                )),
+            ],
+            inputs: Vec::new(),
+            buttons: vec![
+                ActionButton {
+                    text: TextComponent::from_legacy_string("§aRecevoir un rubis"),
+                    tooltip: Some(TextComponent::from_legacy_string(
+                        "§7Clique pour recevoir un rubis custom",
+                    )),
+                    width: Some(140),
+                    action: Action::CustomClick(CustomClickAction {
+                        id: "customitems:give_ruby".to_string(),
+                        payload: None,
+                    }),
+                },
+                ActionButton {
+                    text: TextComponent::from_legacy_string("§bRecevoir un saphir"),
+                    tooltip: Some(TextComponent::from_legacy_string(
+                        "§7Clique pour recevoir un saphir custom",
+                    )),
+                    width: Some(140),
+                    action: Action::CustomClick(CustomClickAction {
+                        id: "customitems:give_sapphire".to_string(),
+                        payload: None,
+                    }),
+                },
+                ActionButton {
+                    text: TextComponent::from_legacy_string("§eOuvrir le site Pumpkin"),
+                    tooltip: Some(TextComponent::from_legacy_string(
+                        "§7Exemple de bouton lien",
+                    )),
+                    width: Some(140),
+                    action: Action::OpenUrl("https://pumpkinmc.org".to_string()),
+                },
+            ],
+            links: Vec::new(),
+            after_action: Some(AfterAction::Peek),
+            can_close_with_escape: true,
+            external_title: Some(TextComponent::from_legacy_string("Menu CustomItems")),
+        };
+        let Some(java_player) = player.as_java() else {
+            player.send_system_message(
+                TextComponent::from_legacy_string("§cLes Dialogs sont disponibles uniquement en Java Edition."),
+                false,
+            );
+            return Ok(0);
+        };
+        java_player.show_dialog(dialog).await;
+        tracing::info!("Menu Dialog ouvert pour {}", player.get_name());
+        Ok(1)
+    }
+}
+
+/// Clic sur un bouton custom du Dialog.
+struct OnDialogClick;
+
+impl EventHandler<DialogClickActionEvent> for OnDialogClick {
+    async fn handle(&self, _server: Server, event: EventRef<'_, DialogClickActionEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        let item = match ev.id.as_str() {
+            "customitems:give_ruby" => "ruby",
+            "customitems:give_sapphire" => "sapphire_gem",
+            _ => return,
+        };
+        if let Some(stack) = build_by_id(item).await {
+            ev.player
+                .get_inventory()
+                .give_item(stack, true)
+                .await;
+            ev.player.send_system_message(
+                TextComponent::from_legacy_string("§aItem reçu depuis le menu Dialog !"),
+                false,
+            );
+        }
+    }
+}
+
 /// `/custom volcano` : teleporte le joueur dans le monde volcanique.
 struct VolcanoCmd;
 
@@ -1094,7 +1200,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.8.7".into(),
+            version: "0.8.8".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
@@ -1141,13 +1247,15 @@ impl Plugin for CustomItems {
         let list = CommandNode::literal("list").execute(List);
         let pack = CommandNode::literal("pack").execute(PackCmd);
         let volcano = CommandNode::literal("volcano").execute(VolcanoCmd);
+        let menu = CommandNode::literal("menu").execute(MenuDialogCmd);
         let custom = Command::new(&["custom".to_string()], "Gere les items et blocs custom")
             .execute(OpenMenu)
             .then(give)
             .then(giveplayer)
             .then(list)
             .then(pack)
-            .then(volcano);
+            .then(volcano)
+            .then(menu);
         context
             .register_command(custom, "customitems:command".to_string())
             .await;
@@ -1185,6 +1293,11 @@ impl Plugin for CustomItems {
         );
         context.register_event_handler::<NotePlayEvent, _>(
             OnNotePlay,
+            EventPriority::Normal,
+            true,
+        );
+        context.register_event_handler::<DialogClickActionEvent, _>(
+            OnDialogClick,
             EventPriority::Normal,
             true,
         );
