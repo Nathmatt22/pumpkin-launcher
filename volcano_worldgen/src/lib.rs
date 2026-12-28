@@ -124,7 +124,8 @@ struct TerrainInfo {
 /// Infos completes du terrain a un point.
 fn terrain_full(wx: f64, wz: f64, seed: i64, overworld: bool) -> TerrainInfo {
     let base = 64.0
-        + value_noise(wx / 90.0, wz / 90.0, seed) * 5.0
+        + value_noise(wx / 110.0, wz / 110.0, seed ^ 13) * 9.0
+        + value_noise(wx / 55.0, wz / 55.0, seed) * 5.0
         + value_noise(wx / 28.0, wz / 28.0, seed ^ 7) * 2.0;
     let in_volcano = if overworld {
         in_overworld_volcano(wx, wz, seed)
@@ -281,11 +282,23 @@ impl VolcanoGenerator {
                 } else {
                     0.0
                 };
-                let top = ((f64::from(vanilla_top) + cone).floor() as i32)
+                let relief = overworld_volcano_relief(
+                    f64::from(wx),
+                    f64::from(wz),
+                    self.seed,
+                );
+                let top = ((f64::from(vanilla_top) + relief + cone).floor() as i32)
                     .clamp(min_y, max_y - 1);
-                let len = (top - min_y + 1) as usize;
+                let column_top = vanilla_top.max(top).clamp(min_y, max_y - 1);
+                let len = (column_top - min_y + 1) as usize;
                 column.clear();
                 column.resize(len, self.stone);
+                for y in (top + 1)..=column_top {
+                    let index = (y - min_y) as usize;
+                    if index < column.len() {
+                        column[index] = 0;
+                    }
+                }
                 let mut set = |y: i32, state: BlockStateId| {
                     if y >= min_y && y <= top {
                         column[(y - min_y) as usize] = state;
@@ -329,9 +342,8 @@ impl VolcanoGenerator {
 const OVERWORLD_VOLCANO_SCALE: f64 = 420.0;
 const OVERWORLD_VOLCANO_THRESHOLD: f64 = 0.36;
 
-/// Vrai si le point (wx, wz) de l'overworld est dans une tache de biome volcan.
-/// Bruit lisse a grande echelle pour des regions naturelles, comme un biome normal.
-fn in_overworld_volcano(wx: f64, wz: f64, seed: i64) -> bool {
+/// Valeur de bruit du biome volcan dans l'overworld.
+fn overworld_volcano_value(wx: f64, wz: f64, seed: i64) -> f64 {
     let large = value_noise(
         wx / OVERWORLD_VOLCANO_SCALE,
         wz / OVERWORLD_VOLCANO_SCALE,
@@ -342,7 +354,30 @@ fn in_overworld_volcano(wx: f64, wz: f64, seed: i64) -> bool {
         wz / 190.0 - 7.3,
         seed ^ 0x0000_B10E,
     );
-    large * 0.72 + small * 0.28 > OVERWORLD_VOLCANO_THRESHOLD
+    large * 0.72 + small * 0.28
+}
+
+/// Vrai si le point (wx, wz) de l'overworld est dans une tache de biome volcan.
+/// Bruit lisse a grande echelle pour des regions naturelles, comme un biome normal.
+fn in_overworld_volcano(wx: f64, wz: f64, seed: i64) -> bool {
+    overworld_volcano_value(wx, wz, seed) > OVERWORLD_VOLCANO_THRESHOLD
+}
+
+/// Relief du biome volcan dans l'overworld : collines, cretes et depressions.
+/// Fondu sur les bords de la tache pour eviter une falaise nette.
+fn overworld_volcano_relief(wx: f64, wz: f64, seed: i64) -> f64 {
+    let value = overworld_volcano_value(wx, wz, seed);
+    let edge = ((value - OVERWORLD_VOLCANO_THRESHOLD) / 0.10).clamp(0.0, 1.0);
+    if edge <= 0.0 {
+        return 0.0;
+    }
+    let hills = value_noise(wx / 85.0, wz / 85.0, seed ^ 0x0000_0A11) * 14.0
+        + value_noise(wx / 38.0, wz / 38.0, seed ^ 0x0000_0B22) * 6.0;
+    let ridge = (1.0 - value_noise(wx / 55.0, wz / 55.0, seed ^ 0x0000_0C33).abs()).powi(2)
+        * 10.0
+        - 5.0;
+    let detail = value_noise(wx / 17.0, wz / 17.0, seed ^ 0x0000_0D44) * 2.5;
+    (hills + ridge + detail + 1.5) * edge
 }
 
 impl WorldgenGenerator for VolcanoGenerator {
