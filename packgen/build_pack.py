@@ -16,6 +16,7 @@ Produit:
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import struct
@@ -280,23 +281,57 @@ def hud_tile(colors, seed):
     return px
 
 
-def hud_arrow(shape):
+def hud_arrow(angle_deg):
+    """Fleche 8x8 identique pour les 8 directions (rotation du meme trace)."""
     px = hud_blank()
     white = hud_hex("#f4f7fb")
     dark = hud_hex("#101114")
+    cx = cy = 3.5
+    # Trace classique : pointe en haut, tete large, queue.
+    # Pointe de triangle simple : lisible dans les 8 directions a cette taille.
+    base = [(3.5, 0.2), (6.9, 6.8), (0.1, 6.8)]
+    scale = 0.85
+    pts = []
+    rad = math.radians(angle_deg)
+    ca, sa = math.cos(rad), math.sin(rad)
+    for x, y in base:
+        dx = (x - 4.0) * scale
+        dy = (y - 4.0) * scale
+        pts.append((cx + dx * ca - dy * sa, cy + dx * sa + dy * ca))
+
+    def inside(x, y):
+        hit = False
+        n = len(pts)
+        j = n - 1
+        for i in range(n):
+            xi, yi = pts[i]
+            xj, yj = pts[j]
+            if (yi > y) != (yj > y):
+                xin = (xj - xi) * (y - yi) / (yj - yi) + xi
+                if x < xin:
+                    hit = not hit
+            j = i
+        return hit
+
+    fill = set()
+    for y in range(8):
+        for x in range(8):
+            if inside(x + 0.5, y + 0.5):
+                fill.add((x, y))
     outline = set()
-    for y, xs in shape.items():
-        for x in xs:
-            for dy in (-1, 0, 1):
-                for dx in (-1, 0, 1):
-                    yy, xx = y + dy, x + dx
-                    if 0 <= yy < 9 and 0 <= xx < 8 and (yy not in shape or xx not in shape[yy]):
-                        outline.add((yy, xx))
-    for y, x in outline:
+    for y, x in fill:
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                xx, yy = x + dx, y + dy
+                if 0 <= yy < 8 and 0 <= xx < 8 and (xx, yy) not in fill:
+                    outline.add((xx, yy))
+    for x, y in outline:
         px[y][x] = dark
-    for y, xs in shape.items():
-        for x in xs:
-            px[y][x] = white
+    for x, y in fill:
+        px[y][x] = white
+    # Pixels quasi invisibles pour garantir la meme largeur d'encre (0..7).
+    px[8][0] = (0, 0, 0, 1)
+    px[8][7] = (0, 0, 0, 1)
     return px
 
 
@@ -344,6 +379,60 @@ def hud_n_tab():
     return left, right
 
 
+
+HUD_TEXT_VSH = """#version 330
+#extension GL_ARB_separate_shader_objects : require
+
+#ifdef AFFECTED_BY_FOG_AND_LIGHT
+#include <minecraft:fog.glsl>
+#include <minecraft:sample_lightmap.glsl>
+#endif
+
+#include <minecraft:dynamictransforms.glsl>
+#include <minecraft:projection.glsl>
+
+layout(location = 0) in vec3 Position;
+layout(location = 1) in vec4 Color;
+layout(location = 2) in vec2 UV0;
+#ifdef AFFECTED_BY_FOG_AND_LIGHT
+layout(location = 3) in ivec2 UV2;
+#endif
+
+#ifdef AFFECTED_BY_FOG_AND_LIGHT
+uniform sampler2D Sampler2;
+layout(location = 0) out float sphericalVertexDistance;
+layout(location = 1) out float cylindricalVertexDistance;
+#endif
+
+layout(location = 2) out vec4 vertexColor;
+layout(location = 3) out vec2 texCoord0;
+
+void main() {
+    gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0);
+
+#ifdef AFFECTED_BY_FOG_AND_LIGHT
+    sphericalVertexDistance = fog_spherical_distance(Position);
+    cylindricalVertexDistance = fog_cylindrical_distance(Position);
+    vertexColor = Color * sample_lightmap(Sampler2, UV2);
+#else
+    vertexColor = Color;
+#endif
+#ifdef IS_GUI
+    // HUD mini-map : texte de couleur #0000C8 -> coin haut-droit (marge 4 px).
+    ivec3 code = ivec3(round(Color.rgb * 255.0));
+    if (code.b == 200 && code.r == 0 && code.g == 0) {
+        vec2 gui = vec2(2.0 / ProjMat[0][0], -2.0 / ProjMat[1][1]);
+        vec2 d = Position.xy - vec2(floor(gui.x / 2.0), 3.0);
+        gl_Position = ProjMat * ModelViewMat * vec4(vec2(gui.x - 48.0, 4.0) + d, Position.z, 1.0);
+        vertexColor = vec4(1.0);
+    } else if (code.b == 50 && code.r == 0 && code.g == 0) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    }
+#endif
+    texCoord0 = UV0;
+}
+"""
+
 def build_hud_font(work):
     grass = ["#5b9632", "#72ad3f", "#85c24e", "#689f39"]
     forest = ["#2f6b2b", "#3f8034", "#4c923f", "#376f2f"]
@@ -387,60 +476,14 @@ def build_hud_font(work):
         (0xE025, hud_frame_cell("bl")),
         (0xE026, hud_frame_cell("bottom")),
         (0xE027, hud_frame_cell("br")),
-        (
-            0xE0F0,
-            hud_arrow(
-                {
-                    1: {4},
-                    2: {3, 4, 5},
-                    3: {2, 3, 4, 5, 6},
-                    4: {1, 2, 3, 4, 5, 6, 7},
-                    5: {2, 3, 4, 5, 6},
-                    6: {2, 3, 4, 5, 6},
-                    7: {2, 3, 4, 5, 6},
-                }
-            ),
-        ),
-        (
-            0xE0F3,
-            hud_arrow(
-                {
-                    1: {0, 1, 2, 3},
-                    2: {0, 1, 2, 3, 4},
-                    3: {0, 1, 2, 3, 4, 5, 6, 7},
-                    4: {0, 1, 2, 3, 4, 5, 6, 7},
-                    5: {0, 1, 2, 3, 4, 5, 6, 7},
-                    6: {0, 1, 2, 3, 4},
-                    7: {0, 1, 2, 3},
-                }
-            ),
-        ),
-        (
-            0xE0F4,
-            hud_arrow(
-                {
-                    4: {2, 3, 4, 5, 6},
-                    5: {2, 3, 4, 5, 6},
-                    6: {2, 3, 4, 5, 6},
-                    7: {1, 2, 3, 4, 5, 6, 7},
-                    8: {3, 4, 5},
-                }
-            ),
-        ),
-        (
-            0xE0F5,
-            hud_arrow(
-                {
-                    1: {4, 5, 6, 7},
-                    2: {3, 4, 5, 6, 7},
-                    3: {0, 1, 2, 3, 4, 5, 6, 7},
-                    4: {0, 1, 2, 3, 4, 5, 6, 7},
-                    5: {0, 1, 2, 3, 4, 5, 6, 7},
-                    6: {3, 4, 5, 6, 7},
-                    7: {4, 5, 6, 7},
-                }
-            ),
-        ),
+        (0xE0F0, hud_arrow(0)),  # nord
+        (0xE0F3, hud_arrow(45)),  # nord-est
+        (0xE0F4, hud_arrow(90)),  # est
+        (0xE0F5, hud_arrow(135)),  # sud-est
+        (0xE0F6, hud_arrow(180)),  # sud
+        (0xE0F7, hud_arrow(225)),  # sud-ouest
+        (0xE0F8, hud_arrow(270)),  # ouest
+        (0xE0F9, hud_arrow(315)),  # nord-ouest
     ]
     n_left, n_right = hud_n_tab()
     glyphs.append((0xE0F1, n_left))
@@ -482,7 +525,6 @@ def build_hud_font(work):
                             "\uE100": -1,
                             "\uE101": -8,
                             "\uE102": -88,
-                            "\uE103": 328,
                             "\uE104": 36,
                         },
                     },
@@ -504,6 +546,12 @@ def build_hud_font(work):
     transparent = [[(0, 0, 0, 0)]]
     write_png(os.path.join(snake, "white_background.png"), transparent)
     write_png(os.path.join(snake, "white_progress.png"), transparent)
+    # Shader de texte : ancre les glyphes du HUD (couleur code #0000C8) dans le
+    # coin haut-droit en GUI pixels, quelle que soit la taille de la fenetre.
+    core = os.path.join(work, "assets", "minecraft", "shaders", "core")
+    os.makedirs(core, exist_ok=True)
+    with open(os.path.join(core, "text.vsh"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(HUD_TEXT_VSH)
 
 
 def build_pack(cfg, out_path):
