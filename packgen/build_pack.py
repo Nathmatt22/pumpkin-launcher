@@ -417,7 +417,7 @@ void main() {
 #else
     vertexColor = Color;
 #endif
-#ifdef IS_GUI
+#ifndef AFFECTED_BY_FOG_AND_LIGHT
     // HUD mini-map : texte de couleur #0000C8 -> coin haut-droit (marge 4 px).
     ivec3 code = ivec3(round(Color.rgb * 255.0));
     if (code.b == 200 && code.r == 0 && code.g == 0) {
