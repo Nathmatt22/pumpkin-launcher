@@ -184,6 +184,7 @@ struct VolcanoGenerator {
     overworld: bool,
     volcano_biome: u8,
     stone: BlockStateId,
+    calcite: BlockStateId,
     basalt: BlockStateId,
     blackstone: BlockStateId,
     obsidian: BlockStateId,
@@ -213,19 +214,23 @@ impl VolcanoGenerator {
                 return self.obsidian;
             }
             let roll = hash2(wx, wz, self.seed ^ 91) % 100;
-            return if roll < 58 {
+            return if roll < 50 {
                 self.obsidian
-            } else if roll < 92 {
+            } else if roll < 68 {
+                self.calcite
+            } else if roll < 95 {
                 self.stone
             } else {
                 self.magma
             };
         }
         let roll = hash2(wx, wz, self.seed ^ 77) % 100;
-        if roll < 62 {
+        if roll < 55 {
             self.stone
-        } else if roll < 94 {
+        } else if roll < 75 {
             self.obsidian
+        } else if roll < 95 {
+            self.calcite
         } else {
             self.magma
         }
@@ -335,14 +340,14 @@ impl VolcanoGenerator {
                 } else {
                     let surface = self.top_block(wx, wz, info.d, info.in_cone);
                     set(top, surface);
-                    set(
-                        top - 1,
-                        if info.in_cone {
-                            self.obsidian
-                        } else {
-                            self.stone
-                        },
-                    );
+                    let second = if hash2(wx, wz, self.seed ^ 0xCA1C) % 5 == 0 {
+                        self.calcite
+                    } else if info.in_cone {
+                        self.obsidian
+                    } else {
+                        self.stone
+                    };
+                    set(top - 1, second);
                     set(top - 2, self.stone);
                 }
                 chunk.set_column_blocks(lx, lz, min_y, &column);
@@ -408,6 +413,7 @@ impl WorldgenGenerator for VolcanoGenerator {
             overworld,
             volcano_biome,
             stone: Self::resolve("minecraft:stone", &[]),
+            calcite: Self::resolve("minecraft:calcite", &[]),
             basalt: Self::resolve("minecraft:basalt", &[("axis", "y")]),
             blackstone: Self::resolve("minecraft:blackstone", &[]),
             obsidian: Self::resolve("minecraft:obsidian", &[]),
