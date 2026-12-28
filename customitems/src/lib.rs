@@ -263,11 +263,10 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
         let Ok(join) = event.get() else {
             return;
         };
-        // Mini-map active par defaut a chaque connexion.
-        MINIMAP_DISABLED
-            .lock()
-            .unwrap()
-            .remove(&player_key(&join.player));
+        // Mini-map active par defaut a chaque connexion, et boss bar a re-creer.
+        let pkey = player_key(&join.player);
+        MINIMAP_DISABLED.lock().unwrap().remove(&pkey);
+        MINIMAP_ACTIVE.lock().unwrap().remove(&pkey);
         send_pack(&join.player).await;
     }
 }
@@ -1588,7 +1587,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.9.2".into(),
+            version: "0.9.3".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
