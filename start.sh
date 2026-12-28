@@ -94,6 +94,18 @@ if [ ! -f .overworld_volcano_v4 ]; then
   touch .overworld_volcano_v4
   echo "Overworld pret a etre regenere avec le relief volcan."
 fi
+# Regenere l'overworld une fois pour corriger les trous pres de l'eau.
+if [ ! -f .overworld_volcano_v5 ]; then
+  if [ -d world/dimensions/minecraft/overworld ]; then
+    echo "Sauvegarde de l'overworld dans world_backup_overworld_volcano5..."
+    if [ ! -d world_backup_overworld_volcano5 ]; then
+      cp -a world/dimensions/minecraft/overworld world_backup_overworld_volcano5 || exit 1
+    fi
+    rm -rf world/dimensions/minecraft/overworld
+  fi
+  touch .overworld_volcano_v5
+  echo "Overworld pret a etre regenere sans trous pres de l'eau."
+fi
 # Deploie le plugin custom depuis le depot a chaque demarrage.
 mkdir -p plugins
 cp -f deploy/plugins/customitems.wasm plugins/customitems.wasm

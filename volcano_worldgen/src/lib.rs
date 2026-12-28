@@ -189,6 +189,7 @@ struct VolcanoGenerator {
     obsidian: BlockStateId,
     magma: BlockStateId,
     lava: BlockStateId,
+    water: BlockStateId,
     ore: BlockStateId,
     grass: BlockStateId,
     dirt: BlockStateId,
@@ -276,6 +277,18 @@ impl VolcanoGenerator {
                         vanilla_top = y;
                         break;
                     }
+                }
+                // Ne pas toucher aux colonnes d'eau (ocean, lac, riviere) :
+                // cela evite les trous ou l'eau ne peut pas couler.
+                let mut has_water = false;
+                for y in vanilla_top.saturating_sub(3).max(min_y)..=vanilla_top {
+                    if chunk.get_block_state_id(lx, y, lz) == self.water {
+                        has_water = true;
+                        break;
+                    }
+                }
+                if has_water {
+                    continue;
                 }
                 let cone = if info.in_cone {
                     cone_height(info.d, info.radius, info.height)
@@ -377,7 +390,7 @@ fn overworld_volcano_relief(wx: f64, wz: f64, seed: i64) -> f64 {
         * 10.0
         - 5.0;
     let detail = value_noise(wx / 17.0, wz / 17.0, seed ^ 0x0000_0D44) * 2.5;
-    (hills + ridge + detail + 1.5) * edge
+    ((hills + ridge + detail + 1.5) * edge).max(0.0)
 }
 
 impl WorldgenGenerator for VolcanoGenerator {
@@ -400,6 +413,7 @@ impl WorldgenGenerator for VolcanoGenerator {
             obsidian: Self::resolve("minecraft:obsidian", &[]),
             magma: Self::resolve("minecraft:magma_block", &[]),
             lava: Self::resolve("minecraft:lava", &[]),
+            water: Self::resolve("minecraft:water", &[]),
             ore: configured_ore
                 .unwrap_or_else(|| Self::resolve("minecraft:purpur_pillar", &[("axis", "y")])),
             grass: Self::resolve("minecraft:grass_block", &[("snowy", "false")]),
