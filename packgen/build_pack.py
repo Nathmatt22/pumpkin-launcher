@@ -280,19 +280,10 @@ def hud_tile(colors, seed):
     return px
 
 
-def hud_arrow():
+def hud_arrow(shape):
     px = hud_blank()
     white = hud_hex("#f4f7fb")
     dark = hud_hex("#101114")
-    shape = {
-        1: {4},
-        2: {3, 4, 5},
-        3: {2, 3, 4, 5, 6},
-        4: {1, 2, 3, 4, 5, 6, 7},
-        5: {2, 3, 4, 5, 6},
-        6: {2, 3, 4, 5, 6},
-        7: {2, 3, 4, 5, 6},
-    }
     outline = set()
     for y, xs in shape.items():
         for x in xs:
@@ -396,7 +387,60 @@ def build_hud_font(work):
         (0xE025, hud_frame_cell("bl")),
         (0xE026, hud_frame_cell("bottom")),
         (0xE027, hud_frame_cell("br")),
-        (0xE0F0, hud_arrow()),
+        (
+            0xE0F0,
+            hud_arrow(
+                {
+                    1: {4},
+                    2: {3, 4, 5},
+                    3: {2, 3, 4, 5, 6},
+                    4: {1, 2, 3, 4, 5, 6, 7},
+                    5: {2, 3, 4, 5, 6},
+                    6: {2, 3, 4, 5, 6},
+                    7: {2, 3, 4, 5, 6},
+                }
+            ),
+        ),
+        (
+            0xE0F3,
+            hud_arrow(
+                {
+                    1: {0, 1, 2, 3},
+                    2: {0, 1, 2, 3, 4},
+                    3: {0, 1, 2, 3, 4, 5, 6, 7},
+                    4: {0, 1, 2, 3, 4, 5, 6, 7},
+                    5: {0, 1, 2, 3, 4, 5, 6, 7},
+                    6: {0, 1, 2, 3, 4},
+                    7: {0, 1, 2, 3},
+                }
+            ),
+        ),
+        (
+            0xE0F4,
+            hud_arrow(
+                {
+                    4: {2, 3, 4, 5, 6},
+                    5: {2, 3, 4, 5, 6},
+                    6: {2, 3, 4, 5, 6},
+                    7: {1, 2, 3, 4, 5, 6, 7},
+                    8: {3, 4, 5},
+                }
+            ),
+        ),
+        (
+            0xE0F5,
+            hud_arrow(
+                {
+                    1: {4, 5, 6, 7},
+                    2: {3, 4, 5, 6, 7},
+                    3: {0, 1, 2, 3, 4, 5, 6, 7},
+                    4: {0, 1, 2, 3, 4, 5, 6, 7},
+                    5: {0, 1, 2, 3, 4, 5, 6, 7},
+                    6: {3, 4, 5, 6, 7},
+                    7: {4, 5, 6, 7},
+                }
+            ),
+        ),
     ]
     n_left, n_right = hud_n_tab()
     glyphs.append((0xE0F1, n_left))
@@ -425,24 +469,41 @@ def build_hud_font(work):
     os.makedirs(os.path.join(custom, "font"), exist_ok=True)
     os.makedirs(os.path.join(custom, "textures", "font"), exist_ok=True)
     write_png(os.path.join(custom, "textures", "font", "hud.png"), pixels)
-    write_json(
-        os.path.join(custom, "font", "hud.json"),
-        {
-            "providers": [
-                {
-                    "type": "space",
-                    "advances": {"\uE100": -1, "\uE101": -8},
-                },
-                {
-                    "type": "bitmap",
-                    "file": "custom:font/hud.png",
-                    "height": 9,
-                    "ascent": 7,
-                    "chars": char_rows,
-                },
-            ]
-        },
+    # Une police par ligne du HUD (ascent decale de 9 px par ligne) pour
+    # empiler les 12 lignes dans un seul titre de boss bar.
+    for row in range(12):
+        write_json(
+            os.path.join(custom, "font", f"hud_r{row}.json"),
+            {
+                "providers": [
+                    {
+                        "type": "space",
+                        "advances": {
+                            "\uE100": -1,
+                            "\uE101": -8,
+                            "\uE102": -88,
+                            "\uE103": 328,
+                            "\uE104": 36,
+                        },
+                    },
+                    {
+                        "type": "bitmap",
+                        "file": "custom:font/hud.png",
+                        "height": 9,
+                        "ascent": 7 - row * 9,
+                        "chars": char_rows,
+                    },
+                ]
+            },
+        )
+    # Barre de boss bar blanche rendue transparente (seul le titre sert de HUD).
+    snake = os.path.join(
+        work, "assets", "minecraft", "textures", "gui", "sprites", "boss_bar"
     )
+    os.makedirs(snake, exist_ok=True)
+    transparent = [[(0, 0, 0, 0)]]
+    write_png(os.path.join(snake, "white_background.png"), transparent)
+    write_png(os.path.join(snake, "white_progress.png"), transparent)
 
 
 def build_pack(cfg, out_path):
