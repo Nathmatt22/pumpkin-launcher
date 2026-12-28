@@ -7,7 +7,7 @@
 
 #![cfg(target_family = "wasm")]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, RwLock};
 
 use pumpkin_plugin_api::{
@@ -17,7 +17,7 @@ use pumpkin_plugin_api::{
     events::{
         BlockBreakEvent, BlockPlaceEvent, BlockRedstoneEvent, DialogClickActionEvent, EventHandler,
         EventRef, InventoryClickEvent, InventoryCloseEvent, NotePlayEvent, PlayerInteractEvent,
-        PlayerJoinEvent,
+        PlayerJoinEvent, ServerTickStartEvent,
     },
 
     host::{
@@ -30,11 +30,12 @@ use pumpkin_plugin_api::{
         gui::Gui,
         permission::{Permission, PermissionDefault, PermissionLevel},
         player::{JavaResourcePack, Player},
+        scoreboard::{DisplaySlot, NumberFormat, RenderType},
         uuid::Uuid,
         server::{CustomBiomeConfig, Dimension},
         world::{
             BlockDirection, BlockFlags, BlockPos, GeneratorPhases, PhaseMode, World,
-            get_block_by_name, resolve_block_state,
+            get_all_blocks, get_block_by_name, resolve_block_state,
         },
     },
     register_plugin,
@@ -263,7 +264,313 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
         let Ok(join) = event.get() else {
             return;
         };
+        // Mini-map active par defaut a chaque connexion.
+        MINIMAP_DISABLED
+            .lock()
+            .unwrap()
+            .remove(&player_key(&join.player));
         send_pack(&join.player).await;
+    }
+}
+
+// ------------------------------------------------------------- mini-map HUD
+
+/// Mini-map dans la barre laterale (scoreboard) : 13x13 blocs autour du joueur.
+const MINIMAP_OBJECTIVE: &str = "customitems_minimap";
+const MINIMAP_RADIUS: i32 = 6;
+
+static MINIMAP_DISABLED: LazyLock<Mutex<HashSet<(u64, u64)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Lignes actuellement affichees par joueur, pour supprimer les anciennes lignes.
+static MINIMAP_ROWS: LazyLock<Mutex<HashMap<(u64, u64), Vec<String>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Etat de bloc -> code couleur legacy pour la mini-map (construit une fois).
+static MINIMAP_PALETTE: LazyLock<HashMap<u16, &'static str>> =
+    LazyLock::new(build_minimap_palette);
+
+fn minimap_block_color(name: &str, map_color: u8, is_solid: bool) -> Option<&'static str> {
+    let n = name.strip_prefix("minecraft:").unwrap_or(name);
+    if matches!(n, "air" | "cave_air" | "void_air") {
+        return None;
+    }
+    let water_like = n == "water"
+        || n == "bubble_column"
+        || n == "kelp"
+        || n == "kelp_plant"
+        || n == "seagrass"
+        || n == "tall_seagrass";
+    let lava_like = n == "lava";
+    if !is_solid && !water_like && !lava_like && !n.contains("ice") {
+        return None;
+    }
+    if water_like || n.contains("water") {
+        return Some("§9");
+    }
+    if lava_like || matches!(n, "magma_block" | "fire" | "soul_fire") {
+        return Some("§c");
+    }
+    if n.contains("obsidian") {
+        return Some("§5");
+    }
+    if n.contains("blackstone") || n == "coal_block" || n.contains("coal_ore") {
+        return Some("§0");
+    }
+    if n.contains("deepslate") || n.contains("basalt") || n.contains("netherrack") {
+        return Some("§8");
+    }
+    if n.contains("ice") || n.contains("powder_snow") {
+        return Some("§b");
+    }
+    if n.contains("snow") || n.contains("calcite") || n.contains("quartz") {
+        return Some("§f");
+    }
+    if n.contains("sand") || n.contains("gravel") {
+        return Some("§e");
+    }
+    if n == "grass_block" || n.contains("moss") || n == "dirt_path" || n.contains("farmland") {
+        return Some("§a");
+    }
+    if n.contains("leaves") || n.contains("vine") || n.contains("grass") || n.contains("fern") {
+        return Some("§2");
+    }
+    if n.contains("dirt") || n.contains("podzol") || n.contains("mud") || n.contains("clay") {
+        return Some("§6");
+    }
+    if n.contains("log")
+        || n.contains("wood")
+        || n.contains("planks")
+        || n.contains("stem")
+        || n.contains("chest")
+        || n.contains("crafting_table")
+        || n.contains("barrel")
+        || n.contains("bookshelf")
+    {
+        return Some("§6");
+    }
+    if n.contains("flower")
+        || n.contains("tulip")
+        || n.contains("poppy")
+        || n.contains("dandelion")
+        || n.contains("orchid")
+        || n.contains("allium")
+        || n.contains("cornflower")
+        || n.contains("lilac")
+        || n.contains("rose")
+        || n.contains("peony")
+    {
+        return Some("§d");
+    }
+    if n.contains("emerald") {
+        return Some("§a");
+    }
+    if n.contains("diamond") {
+        return Some("§b");
+    }
+    if n.contains("gold") || n.contains("glowstone") || n.contains("torch") {
+        return Some("§e");
+    }
+    if n.contains("copper") {
+        return Some("§6");
+    }
+    if n.contains("stone") || n.contains("cobble") || n.contains("andesite") || n.contains("tuff") {
+        return Some("§7");
+    }
+    if n.contains("iron") || n.contains("diorite") || n.contains("granite") {
+        return Some("§f");
+    }
+    // Repli sur la couleur de carte vanilla (base = map_color / 4).
+    Some(match map_color / 4 {
+        1 | 7 | 19 => "§a",
+        2 | 18 => "§e",
+        3 | 8 | 14 => "§f",
+        4 => "§c",
+        5 | 17 => "§b",
+        10 | 13 | 15 | 24 | 25 | 26 => "§6",
+        12 => "§9",
+        16 | 20 => "§d",
+        23 => "§3",
+        _ => "§7",
+    })
+}
+
+fn build_minimap_palette() -> HashMap<u16, &'static str> {
+    let mut palette = HashMap::new();
+    for block in get_all_blocks() {
+        let Some(code) = minimap_block_color(&block.name, block.map_color, block.is_solid) else {
+            continue;
+        };
+        for state_id in block.state_ids {
+            palette.insert(state_id, code);
+        }
+    }
+    // Etats des blocs custom (furnace / purpur_pillar detournes).
+    palette.insert(6884, "§c"); // ruby_block
+    palette.insert(6890, "§a"); // emerald_block
+    palette.insert(17520, "§d"); // ruby_ore
+    palette
+}
+
+fn update_minimap(player: &Player) {
+    let Some(java) = player.as_java() else {
+        return;
+    };
+    let pos = player.get_position();
+    let px = pos.0.floor() as i32;
+    let py = pos.1.floor() as i32;
+    let pz = pos.2.floor() as i32;
+    let world = player.get_world();
+    let palette = &*MINIMAP_PALETTE;
+    let mut rows = Vec::with_capacity((MINIMAP_RADIUS * 2 + 2) as usize);
+    for dz in -MINIMAP_RADIUS..=MINIMAP_RADIUS {
+        let mut row = String::with_capacity(((MINIMAP_RADIUS * 2 + 1) * 8) as usize);
+        for dx in -MINIMAP_RADIUS..=MINIMAP_RADIUS {
+            if dx == 0 && dz == 0 {
+                row.push_str("§f█");
+                continue;
+            }
+            let mut code = "§8";
+            for y in ((py - 16)..=(py + 8)).rev() {
+                let state_id = world.get_block_state_id(BlockPos {
+                    x: px + dx,
+                    y,
+                    z: pz + dz,
+                });
+                if let Some(found) = palette.get(&state_id) {
+                    code = found;
+                    break;
+                }
+            }
+            row.push_str(code);
+            row.push('█');
+        }
+        rows.push(row);
+    }
+    rows.push(format!(
+        "§7X §f{} §8| §7Y §f{} §8| §7Z §f{}",
+        px, py, pz
+    ));
+    // Cle unique par ligne : codes de formatage invisibles en fin de ligne.
+    let keys: Vec<String> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| format!("{}{}", row, "§r".repeat(i + 1)))
+        .collect();
+    let pkey = player_key(player);
+    let sb = java.get_scoreboard();
+    let first = !MINIMAP_ROWS.lock().unwrap().contains_key(&pkey);
+    if !sb.has_objective(MINIMAP_OBJECTIVE) {
+        let _ = sb.add_objective(
+            MINIMAP_OBJECTIVE,
+            TextComponent::from_legacy_string("§6§lMINI-MAP"),
+            RenderType::Integer,
+            Some(NumberFormat::Blank),
+        );
+    }
+    let _ = sb.set_display_slot(DisplaySlot::Sidebar, MINIMAP_OBJECTIVE);
+    if let Some(old) = MINIMAP_ROWS.lock().unwrap().get(&pkey) {
+        for key in old {
+            sb.remove_score(key, MINIMAP_OBJECTIVE);
+        }
+    }
+    let total = keys.len() as i32;
+    for (i, key) in keys.iter().enumerate() {
+        sb.update_score(
+            key,
+            MINIMAP_OBJECTIVE,
+            total - i as i32,
+            Some(NumberFormat::Blank),
+        );
+    }
+    if first {
+        tracing::info!("CustomItems: mini-map activee pour {}", player.get_name());
+    }
+    MINIMAP_ROWS.lock().unwrap().insert(pkey, keys);
+}
+
+fn clear_minimap(player: &Player) {
+    let Some(java) = player.as_java() else {
+        return;
+    };
+    let pkey = player_key(player);
+    let sb = java.get_scoreboard();
+    if let Some(old) = MINIMAP_ROWS.lock().unwrap().remove(&pkey) {
+        for key in old {
+            sb.remove_score(&key, MINIMAP_OBJECTIVE);
+        }
+    }
+    sb.clear_display_slot(DisplaySlot::Sidebar);
+    sb.remove_objective(MINIMAP_OBJECTIVE);
+}
+
+/// `/custom minimap` : active ou desactive la mini-map HUD du joueur.
+struct MinimapCmd;
+
+impl CommandHandler for MinimapCmd {
+    async fn handle(
+        &self,
+        sender: CommandSender,
+        _server: Server,
+        _args: ConsumedArgs,
+    ) -> std::result::Result<i32, CommandError> {
+        let Some(player) = sender.as_player() else {
+            return Err(CommandError::CommandFailed(TextComponent::text(
+                "Commande joueur uniquement.",
+            )));
+        };
+        if player.as_java().is_none() {
+            player.send_system_message(
+                TextComponent::from_legacy_string(
+                    "§cLa mini-map est disponible uniquement en Java Edition.",
+                ),
+                false,
+            );
+            return Ok(0);
+        }
+        let pkey = player_key(&player);
+        let enabled = {
+            let mut disabled = MINIMAP_DISABLED.lock().unwrap();
+            if disabled.remove(&pkey) {
+                true
+            } else {
+                disabled.insert(pkey);
+                false
+            }
+        };
+        if enabled {
+            update_minimap(&player);
+            player.send_system_message(
+                TextComponent::from_legacy_string("§aMini-map activee."),
+                false,
+            );
+        } else {
+            clear_minimap(&player);
+            player.send_system_message(
+                TextComponent::from_legacy_string("§7Mini-map desactivee."),
+                false,
+            );
+        }
+        Ok(1)
+    }
+}
+
+/// Met a jour la mini-map de tous les joueurs toutes les 10 ticks (0,5 s).
+struct OnServerTick;
+
+impl EventHandler<ServerTickStartEvent> for OnServerTick {
+    async fn handle(&self, server: Server, event: EventRef<'_, ServerTickStartEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        if ev.tick % 10 != 0 {
+            return;
+        }
+        let disabled = MINIMAP_DISABLED.lock().unwrap().clone();
+        for player in server.get_all_players() {
+            if disabled.contains(&player_key(&player)) || player.as_java().is_none() {
+                continue;
+            }
+            update_minimap(&player);
+        }
     }
 }
 
@@ -1161,7 +1468,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.8.9".into(),
+            version: "0.9.0".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
@@ -1209,6 +1516,7 @@ impl Plugin for CustomItems {
         let pack = CommandNode::literal("pack").execute(PackCmd);
         let volcano = CommandNode::literal("volcano").execute(VolcanoCmd);
         let menu = CommandNode::literal("menu").execute(MenuDialogCmd);
+        let minimap = CommandNode::literal("minimap").execute(MinimapCmd);
         let custom = Command::new(&["custom".to_string()], "Gere les items et blocs custom")
             .execute(OpenMenu)
             .then(give)
@@ -1216,7 +1524,8 @@ impl Plugin for CustomItems {
             .then(list)
             .then(pack)
             .then(volcano)
-            .then(menu);
+            .then(menu)
+            .then(minimap);
         context
             .register_command(custom, "customitems:command".to_string())
             .await;
@@ -1261,6 +1570,11 @@ impl Plugin for CustomItems {
             OnDialogClick,
             EventPriority::Normal,
             true,
+        );
+        context.register_event_handler::<ServerTickStartEvent, _>(
+            OnServerTick,
+            EventPriority::Normal,
+            false,
         );
         let server = context.get_server();
         register_volcano_biome(&server, &current_config().volcano.biome);
