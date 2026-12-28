@@ -280,6 +280,9 @@ const MM_OFFSET_NEG1: char = '\u{E100}';
 const MM_OFFSET_BACK8: char = '\u{E101}';
 const MM_ROW_RESET: char = '\u{E102}';
 const MM_SPACE_36: char = '\u{E104}';
+const MM_SHADE_GLYPHS: [char; 5] = [
+    '\u{E030}', '\u{E031}', '\u{E032}', '\u{E033}', '\u{E034}',
+];
 const MM_GLYPH_N_LEFT: char = '\u{E0F1}';
 const MM_GLYPH_N_RIGHT: char = '\u{E0F2}';
 const MM_GLYPH_UP: char = '\u{E0F0}';
@@ -568,14 +571,19 @@ fn build_minimap_rows(player: &Player, arrow: char) -> Vec<String> {
             let bx = px + dx;
             let bz = pz + dz;
             let mut cat = MM_CAT_UNKNOWN;
-            for y in ((py - 16)..=(py + 8)).rev() {
+            let mut top_y = py - 20;
+            for y in ((py - 20)..=(py + 20)).rev() {
                 let state_id = world.get_block_state_id(BlockPos { x: bx, y, z: bz });
                 if let Some(found) = palette.get(&state_id) {
                     cat = *found;
+                    top_y = y;
                     break;
                 }
             }
             let tile = minimap_tile_glyph(cat, bx, bz);
+            // Relief : la hauteur par rapport au sol du joueur eclaircit ou assombrit.
+            let rel = top_y - (py - 1);
+            let shade = (2 + (rel as f32 / 3.0).round() as i32).clamp(0, 4) as usize;
             if dx == 0 && dz == 0 {
                 mm_push_glyph(&mut row, tile);
                 row.push(MM_OFFSET_BACK8);
@@ -583,6 +591,8 @@ fn build_minimap_rows(player: &Player, arrow: char) -> Vec<String> {
                 row.push(MM_OFFSET_NEG1);
             } else {
                 mm_push_glyph(&mut row, tile);
+                row.push(MM_OFFSET_BACK8);
+                mm_push_glyph(&mut row, MM_SHADE_GLYPHS[shade]);
             }
         }
         mm_push_glyph(&mut row, MM_FRAME_RIGHT);
@@ -1591,7 +1601,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.9.5".into(),
+            version: "0.9.6".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
