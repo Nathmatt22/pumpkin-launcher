@@ -545,7 +545,7 @@ def build_hud_font(work):
                         "advances": {
                             "\uE100": -1,
                             "\uE101": -8,
-                            "\uE102": -152,
+                            "\uE102": -120,
                         },
                     },
                     {
