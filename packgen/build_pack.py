@@ -214,66 +214,71 @@ HUD_FRAME_PROFILE = [
 
 
 def hud_blank():
-    return [[(0, 0, 0, 0) for _ in range(8)] for _ in range(9)]
+    return [[(0, 0, 0, 0) for _ in range(8)] for _ in range(8)]
 
 
-def hud_hex(value):
+def hud_hex(value, alpha=255):
     value = value.lstrip("#")
-    return (int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16), 255)
+    return (int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16), alpha)
 
 
 def hud_frame_cell(kind):
+    """Bord fin 2 px, coins arrondis, interieur transparent (style Xaero)."""
     px = hud_blank()
-    profile = [hud_hex(c) for c in HUD_FRAME_PROFILE]
-    for y in range(9):
+    dark = hud_hex("#0b0c10")
+    mid = hud_hex("#272a31")
+    for y in range(8):
         for x in range(8):
-            if kind == "top":
-                d = y
-            elif kind == "bottom":
-                d = 8 - y
-            elif kind == "left":
-                d = x
-            elif kind == "right":
-                d = 7 - x
-            elif kind == "tl":
-                dx, dy = x, y
-                if dx + dy < 3:
-                    continue
-                d = min(dx, dy)
-            elif kind == "tr":
-                dx, dy = 7 - x, y
-                if dx + dy < 3:
-                    continue
-                d = min(dx, dy)
-            elif kind == "bl":
-                dx, dy = x, 8 - y
-                if dx + dy < 3:
-                    continue
-                d = min(dx, dy)
-            else:  # br
-                dx, dy = 7 - x, 8 - y
-                if dx + dy < 3:
-                    continue
-                d = min(dx, dy)
-            px[y][x] = profile[min(d, 8)]
+            c = None
+            if kind in ("top", "tl", "tr") and y == 0:
+                c = dark
+            elif kind in ("bottom", "bl", "br") and y == 7:
+                c = dark
+            elif kind in ("left", "tl", "bl") and x == 0:
+                c = dark
+            elif kind in ("right", "tr", "br") and x == 7:
+                c = dark
+            elif kind in ("top", "tl", "tr") and y == 1:
+                c = mid
+            elif kind in ("bottom", "bl", "br") and y == 6:
+                c = mid
+            elif kind in ("left", "tl", "bl") and x == 1:
+                c = mid
+            elif kind in ("right", "tr", "br") and x == 6:
+                c = mid
+            if c is not None:
+                px[y][x] = c
+    # Coins arrondis : enleve le pixel d'angle.
+    if kind in ("tl", "tr", "bl", "br"):
+        cx = 0 if kind in ("tl", "bl") else 7
+        cy = 0 if kind in ("tl", "tr") else 7
+        px[cy][cx] = (0, 0, 0, 0)
+    # Pixels quasi invisibles pour garder une largeur d'encre de 8 (avance 9).
+    if kind == "left":
+        px[7][7] = (0, 0, 0, 1)
+    elif kind == "right":
+        px[7][0] = (0, 0, 0, 1)
+    elif kind == "bottom":
+        px[0][0] = (0, 0, 0, 1)
+        px[0][7] = (0, 0, 0, 1)
     return px
 
 
 def hud_tile(colors, seed):
     cols = [hud_hex(c) for c in colors]
     px = hud_blank()
-    for y in range(9):
+    for y in range(8):
         for x in range(8):
             h = (
                 (x * 41 + y * 67 + (x // 2) * 23 + (y // 3) * 31 + seed * 97)
                 * 2654435761
             ) & 0xFFFFFFFF
             v = (h >> 9) % 100
-            if v < 14:
+            if v < 9:
                 c = cols[0]
-            elif v < 26:
+            elif v < 17:
                 c = cols[2]
-            elif v < 32:
+            elif v < 20:
                 c = cols[3]
             else:
                 c = cols[1]
@@ -282,15 +287,14 @@ def hud_tile(colors, seed):
 
 
 def hud_arrow(angle_deg):
-    """Fleche 8x8 identique pour les 8 directions (rotation du meme trace)."""
+    """Fleche rouge 8x8 identique pour les 8 directions (rotation du meme trace)."""
     px = hud_blank()
-    white = hud_hex("#f4f7fb")
-    dark = hud_hex("#101114")
+    fill_col = hud_hex("#ff3b30")
+    hi_col = hud_hex("#ff6b5e")
+    dark = hud_hex("#2a0708")
     cx = cy = 3.5
-    # Trace classique : pointe en haut, tete large, queue.
-    # Pointe de triangle simple : lisible dans les 8 directions a cette taille.
     base = [(3.5, 0.2), (6.9, 6.8), (0.1, 6.8)]
-    scale = 0.85
+    scale = 0.9
     pts = []
     rad = math.radians(angle_deg)
     ca, sa = math.cos(rad), math.sin(rad)
@@ -328,66 +332,62 @@ def hud_arrow(angle_deg):
     for x, y in outline:
         px[y][x] = dark
     for x, y in fill:
-        px[y][x] = white
+        px[y][x] = fill_col
+    # Facette plus claire d'un cote pour le relief.
+    for x, y in fill:
+        if (x - 3.5) * sa + (y - 3.5) * ca < -0.4:
+            px[y][x] = hi_col
     # Pixels quasi invisibles pour garantir la meme largeur d'encre (0..7).
-    px[8][0] = (0, 0, 0, 1)
-    px[8][7] = (0, 0, 0, 1)
+    if px[7][0][3] == 0:
+        px[7][0] = (0, 0, 0, 1)
+    if px[7][7][3] == 0:
+        px[7][7] = (0, 0, 0, 1)
     return px
 
 
 def hud_shade(white, alpha):
-    """Calque 8x9 semi-transparent pour ombrer/eclaircir une tuile (relief)."""
+    """Calque 8x8 semi-transparent pour ombrer/eclaircir une tuile (relief)."""
     px = hud_blank()
     rgb = (255, 255, 255) if white else (0, 0, 0)
-    for y in range(9):
+    for y in range(8):
         for x in range(8):
             px[y][x] = (rgb[0], rgb[1], rgb[2], alpha)
     return px
 
 
-def hud_n_tab():
-    canvas = [[(0, 0, 0, 0) for _ in range(16)] for _ in range(9)]
-    outline = hud_hex("#15161a")
-    highlight = hud_hex("#a3a8b2")
-    mid = hud_hex("#686c75")
-    inner = hud_hex("#3a3d45")
-    dark = hud_hex("#282a2f")
-    white = hud_hex("#f4f7fb")
-    for y in range(9):
-        for x in range(16):
-            if (x < 2 and y == 0) or (x > 13 and y == 0):
-                continue
-            if (x < 1 and y == 1) or (x > 14 and y == 1):
-                continue
-            if 2 <= x <= 13 and 1 <= y <= 8:
-                if y == 1:
-                    c = highlight
-                elif y == 2:
-                    c = mid
-                elif x == 2:
-                    c = highlight
-                elif x == 13:
-                    c = mid
-                elif y == 8:
-                    c = dark
-                else:
-                    c = inner
-            elif x == 1 and 2 <= y <= 8:
-                c = highlight
-            elif x == 14 and 2 <= y <= 8:
-                c = mid
-            else:
-                c = outline
-            canvas[y][x] = c
-    n_rows = ["10001", "11001", "10101", "10011", "10001"]
-    for j, row in enumerate(n_rows):
-        for i, ch in enumerate(row):
-            if ch == "1":
-                canvas[2 + j][5 + i] = white
-    left = [row[:8] for row in canvas]
-    right = [row[8:] for row in canvas]
-    return left, right
+COMPASS_LETTERS = {
+    "N": ["10001", "11001", "10101", "10101", "10011", "10011", "10001"],
+    "E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
+    "S": ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+    "W": ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
+}
 
+
+def hud_compass(ch):
+    """Lettre de boussole N/E/S/W blanche avec contour sombre, fond transparent."""
+    px = hud_blank()
+    rows = COMPASS_LETTERS[ch]
+    dark = hud_hex("#0b0c10")
+    white = hud_hex("#f4f7fb")
+    glyph = set()
+    for j, row in enumerate(rows):
+        for i, bit in enumerate(row):
+            if bit == "1":
+                glyph.add((1 + i, j))
+    for (x, y) in glyph:
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                xx, yy = x + dx, y + dy
+                if 0 <= xx < 8 and 0 <= yy < 8 and (xx, yy) not in glyph:
+                    px[yy][xx] = dark
+    for (x, y) in glyph:
+        px[y][x] = white
+    # Garantit une largeur d'encre de 8 (avance 9).
+    if px[7][0][3] == 0:
+        px[7][0] = (0, 0, 0, 1)
+    if px[7][7][3] == 0:
+        px[7][7] = (0, 0, 0, 1)
+    return px
 
 
 HUD_TEXT_VSH = """#version 330
@@ -433,7 +433,7 @@ void main() {
     if (code.b == 200 && code.r == 0 && code.g == 0) {
         vec2 gui = vec2(2.0 / ProjMat[0][0], -2.0 / ProjMat[1][1]);
         vec2 d = Position.xy - vec2(floor(gui.x / 2.0), 3.0);
-        gl_Position = ProjMat * ModelViewMat * vec4(vec2(gui.x - 48.0, 4.0) + d, Position.z, 1.0);
+        gl_Position = ProjMat * ModelViewMat * vec4(vec2(gui.x - 80.0, 4.0) + d, Position.z, 1.0);
         vertexColor = vec4(1.0);
     } else if (code.b == 50 && code.r == 0 && code.g == 0) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -444,20 +444,21 @@ void main() {
 """
 
 def build_hud_font(work):
-    grass = ["#5b9632", "#72ad3f", "#85c24e", "#689f39"]
-    forest = ["#2f6b2b", "#3f8034", "#4c923f", "#376f2f"]
-    water = ["#2f4cc0", "#3c5fd6", "#4c71e6", "#3653c8"]
-    lava = ["#b33a1e", "#e2552b", "#ff7a33", "#f2662a"]
-    sand = ["#c2aa65", "#d8c07a", "#e4cf8d", "#cdb36d"]
-    dirt = ["#74563a", "#8a6a4a", "#7a5c3e", "#806043"]
-    stone = ["#767a83", "#8b8f98", "#999da6", "#82868f"]
-    deep = ["#3a3d44", "#4a4d55", "#555962", "#42454c"]
-    black = ["#201d28", "#2b2633", "#3a2c47", "#28222f"]
-    snow = ["#cfe6f7", "#e8f1f8", "#f4fbff", "#d8ecfa"]
-    flower = ["#b34d91", "#d96bb5", "#f08acb", "#ca5ea3"]
-    ruby = ["#a82a50", "#d63b6a", "#ef5c8a", "#c1335e"]
-    emerald = ["#248a4b", "#39c26a", "#55e087", "#2fa85a"]
-    unknown = ["#23262b", "#2f333a", "#3a3f47", "#292d33"]
+    # Palette proche de Xaero : couleurs naturelles, peu contrastees dans une tuile.
+    grass = ["#446b2c", "#4f7a32", "#5a8839", "#4a7230"]
+    forest = ["#284a22", "#305627", "#39622d", "#2c5025"]
+    water = ["#1a3156", "#203c69", "#2a4c7e", "#1d365e"]
+    lava = ["#c23c1a", "#e05322", "#ff7a2e", "#ef6426"]
+    sand = ["#b9a160", "#cbb273", "#d8c184", "#c2a969"]
+    dirt = ["#6e5238", "#7d5f43", "#87684a", "#75573c"]
+    stone = ["#6d717a", "#7a7e87", "#868a93", "#737780"]
+    deep = ["#34373e", "#3e4149", "#484c54", "#393c43"]
+    black = ["#1d1a24", "#26212d", "#2f2638", "#211d29"]
+    snow = ["#c6dcec", "#dbe8f2", "#eaf3fa", "#d0e2ef"]
+    flower = ["#a84a86", "#c95f9e", "#dd76b3", "#b95590"]
+    ruby = ["#9e284b", "#c73663", "#de4f7c", "#b33258"]
+    emerald = ["#237f45", "#2fae5d", "#45cc75", "#2a9650"]
+    unknown = ["#202329", "#292d34", "#32363e", "#25292f"]
 
     glyphs = [
         (0xE000, hud_tile(grass, 1)),
@@ -486,28 +487,32 @@ def build_hud_font(work):
         (0xE025, hud_frame_cell("bl")),
         (0xE026, hud_frame_cell("bottom")),
         (0xE027, hud_frame_cell("br")),
-        (0xE0F0, hud_arrow(0)),  # nord
+        (0xE0F0, hud_arrow(0)),   # nord
         (0xE0F3, hud_arrow(45)),  # nord-est
         (0xE0F4, hud_arrow(90)),  # est
-        (0xE0F5, hud_arrow(135)),  # sud-est
-        (0xE0F6, hud_arrow(180)),  # sud
-        (0xE0F7, hud_arrow(225)),  # sud-ouest
-        (0xE0F8, hud_arrow(270)),  # ouest
-        (0xE0F9, hud_arrow(315)),  # nord-ouest
+        (0xE0F5, hud_arrow(135)), # sud-est
+        (0xE0F6, hud_arrow(180)), # sud
+        (0xE0F7, hud_arrow(225)), # sud-ouest
+        (0xE0F8, hud_arrow(270)), # ouest
+        (0xE0F9, hud_arrow(315)), # nord-ouest
     ]
-    n_left, n_right = hud_n_tab()
-    glyphs.append((0xE0F1, n_left))
-    glyphs.append((0xE0F2, n_right))
-    # Calques de relief : tres sombre, sombre, neutre, clair, tres clair.
-    glyphs.append((0xE030, hud_shade(False, 175)))
-    glyphs.append((0xE031, hud_shade(False, 105)))
-    glyphs.append((0xE032, hud_shade(True, 2)))
-    glyphs.append((0xE033, hud_shade(True, 45)))
-    glyphs.append((0xE034, hud_shade(True, 95)))
+    # Calques de relief : 9 niveaux, de tres sombre (0) a tres clair (8).
+    shades = [
+        (False, 200), (False, 165), (False, 125), (False, 70),
+        (True, 2),
+        (True, 30), (True, 62), (True, 96), (True, 130),
+    ]
+    for i, (white, alpha) in enumerate(shades):
+        glyphs.append((0xE030 + i, hud_shade(white, alpha)))
+    # Lettres de boussole N/E/S/W (calques transparents).
+    glyphs.append((0xE040, hud_compass("N")))
+    glyphs.append((0xE041, hud_compass("E")))
+    glyphs.append((0xE042, hud_compass("S")))
+    glyphs.append((0xE043, hud_compass("W")))
 
     cols = 8
     rows = (len(glyphs) + cols - 1) // cols
-    width, height = cols * 8, rows * 9
+    width, height = cols * 8, rows * 8
     pixels = [[(0, 0, 0, 0) for _ in range(width)] for _ in range(height)]
     char_rows = []
     for r in range(rows):
@@ -517,9 +522,9 @@ def build_hud_font(work):
             if idx < len(glyphs):
                 cp, cell = glyphs[idx]
                 chars.append(chr(cp))
-                for y in range(9):
+                for y in range(8):
                     for x in range(8):
-                        pixels[r * 9 + y][c * 8 + x] = cell[y][x]
+                        pixels[r * 8 + y][c * 8 + x] = cell[y][x]
             else:
                 chars.append("\u0000")
         char_rows.append("".join(chars))
@@ -528,9 +533,9 @@ def build_hud_font(work):
     os.makedirs(os.path.join(custom, "font"), exist_ok=True)
     os.makedirs(os.path.join(custom, "textures", "font"), exist_ok=True)
     write_png(os.path.join(custom, "textures", "font", "hud.png"), pixels)
-    # Une police par ligne du HUD (ascent decale de 9 px par ligne) pour
-    # empiler les 12 lignes dans un seul titre de boss bar.
-    for row in range(12):
+    # Une police par ligne du HUD (19 lignes de 8 px) pour empiler le tout
+    # dans un seul titre de boss bar.
+    for row in range(19):
         write_json(
             os.path.join(custom, "font", f"hud_r{row}.json"),
             {
@@ -540,15 +545,14 @@ def build_hud_font(work):
                         "advances": {
                             "\uE100": -1,
                             "\uE101": -8,
-                            "\uE102": -88,
-                            "\uE104": 36,
+                            "\uE102": -152,
                         },
                     },
                     {
                         "type": "bitmap",
                         "file": "custom:font/hud.png",
-                        "height": 9,
-                        "ascent": 7 - row * 9,
+                        "height": 8,
+                        "ascent": 7 - row * 8,
                         "chars": char_rows,
                     },
                 ]
