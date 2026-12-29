@@ -195,43 +195,56 @@ fn resolve_blocks(cfg: &Config) -> Vec<ResolvedBlock> {
             .next()
             .unwrap_or(&block.base)
             .to_string();
-        // Proprietes par defaut du bloc de base, puis celles de la config.
-        let mut state: BTreeMap<String, String> = BTreeMap::new();
-        if base_name == "furnace" {
-            state.insert("lit".to_string(), "false".to_string());
+        let mut base_state: BTreeMap<String, String> = BTreeMap::new();
+        if matches!(base_name.as_str(), "furnace" | "blast_furnace" | "smoker") {
+            base_state.insert("lit".to_string(), "false".to_string());
         }
         for (key, value) in &block.state {
-            state.insert(key.clone(), value.clone());
+            base_state.insert(key.clone(), value.clone());
         }
-        let props: Vec<(String, String)> = state
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        let state_text: Vec<String> = state.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        match resolve_block_state(&block.base, &props) {
-            Some(state_id) => {
-                tracing::info!(
-                    "CustomItems: bloc {} -> {}[{}] state={}",
-                    block.id,
-                    base_name,
-                    state_text.join(","),
-                    state_id
-                );
-                out.push(ResolvedBlock {
-                    id: block.id.clone(),
-                    state_id,
-                    base_name,
-                    state,
-                    drop: block.drop.clone(),
-                });
-            }
-            None => {
-                tracing::warn!(
-                    "CustomItems: etat introuvable pour {} ({}[{}])",
-                    block.id,
-                    block.base,
-                    state_text.join(",")
-                );
+        let candidate_states: Vec<BTreeMap<String, String>> = if block.id == "forge" {
+            ["north", "east", "south", "west"]
+                .iter()
+                .map(|facing| {
+                    let mut st = base_state.clone();
+                    st.insert("facing".to_string(), (*facing).to_string());
+                    st
+                })
+                .collect()
+        } else {
+            vec![base_state]
+        };
+        for state in candidate_states {
+            let props: Vec<(String, String)> = state
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let state_text: Vec<String> = state.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            match resolve_block_state(&block.base, &props) {
+                Some(state_id) => {
+                    tracing::info!(
+                        "CustomItems: bloc {} -> {}[{}] state={}",
+                        block.id,
+                        base_name,
+                        state_text.join(","),
+                        state_id
+                    );
+                    out.push(ResolvedBlock {
+                        id: block.id.clone(),
+                        state_id,
+                        base_name: base_name.clone(),
+                        state,
+                        drop: block.drop.clone(),
+                    });
+                }
+                None => {
+                    tracing::warn!(
+                        "CustomItems: etat introuvable pour {} ({}[{}])",
+                        block.id,
+                        block.base,
+                        state_text.join(",")
+                    );
+                }
             }
         }
     }
@@ -873,6 +886,25 @@ fn block_for_item_model(model: &str) -> Option<ResolvedBlock> {
         .find(|b| b.id.eq_ignore_ascii_case(id))
 }
 
+/// Direction du regard du joueur (yaw Minecraft) -> facing de bloc.
+fn facing_from_yaw(yaw: f32) -> &'static str {
+    let idx = ((yaw.rem_euclid(360.0) / 90.0).floor() as i32).rem_euclid(4);
+    ["north", "east", "south", "west"][idx as usize]
+}
+
+/// Etat a poser pour un bloc custom (la forge s'oriente selon le joueur).
+fn block_place_state_id(block: &ResolvedBlock, yaw: f32) -> u16 {
+    if block.id == "forge" {
+        let facing = facing_from_yaw(yaw);
+        if let Some(b) = current_blocks().into_iter().find(|b| {
+            b.id == "forge" && b.state.get("facing").map(String::as_str) == Some(facing)
+        }) {
+            return b.state_id;
+        }
+    }
+    block.state_id
+}
+
 // ---------------------------------------------------------------- commandes
 
 fn arg_text(value: &Arg) -> Option<String> {
@@ -1179,13 +1211,14 @@ impl EventHandler<BlockPlaceEvent> for OnBlockPlace {
             return;
         };
         let _ = event.update(|e| e.cancelled = true);
-        // Place l'etat custom et corrige tout de suite le client
+        // Place l'etat custom (orientation selon le joueur) et corrige le client
+        let state_id = block_place_state_id(&block, player.get_yaw());
         let flags = BlockFlags::NOTIFY_NEIGHBORS | BlockFlags::NOTIFY_LISTENERS;
         player
             .get_world()
-            .set_block_state(pos, block.state_id, flags)
+            .set_block_state(pos, state_id, flags)
             .await;
-        player.send_block_change(pos, block.state_id);
+        player.send_block_change(pos, state_id);
         // En survie on consomme l'item place, en creatif on le garde (comme un vrai bloc)
         if !matches!(player.get_gamemode(), GameMode::Creative) {
             let inventory = player.get_inventory();
@@ -1228,27 +1261,51 @@ impl EventHandler<BlockBreakEvent> for OnBlockBreak {
                 if active && holding {
                     BREAK_3X3_BUSY.lock().unwrap().insert(key);
                     let center = ev.block_pos;
-                    for dx in -1..=1 {
-                        for dz in -1..=1 {
-                            if dx == 0 && dz == 0 {
-                                continue;
+                    let pitch = player.get_pitch();
+                    let yaw = player.get_yaw().to_radians();
+                    // Plan 3x3 : sol/plafond si on regarde haut/bas, sinon mur face au joueur.
+                    let mut offsets: Vec<(i32, i32, i32)> = Vec::new();
+                    if pitch.abs() >= 45.0 {
+                        for dx in -1..=1 {
+                            for dz in -1..=1 {
+                                if dx != 0 || dz != 0 {
+                                    offsets.push((dx, 0, dz));
+                                }
                             }
-                            let np = BlockPos {
-                                x: center.x + dx,
-                                y: center.y,
-                                z: center.z + dz,
-                            };
-                            let state = ev.target_world.get_block_state(np);
-                            let name = state
-                                .block_name
-                                .rsplit(':')
-                                .next()
-                                .unwrap_or(&state.block_name);
-                            if matches!(name, "air" | "cave_air" | "void_air" | "bedrock" | "barrier" | "command_block" | "chain_command_block" | "repeating_command_block") {
-                                continue;
-                            }
-                            let _ = player.break_block(np).await;
                         }
+                    } else if yaw.cos().abs() >= yaw.sin().abs() {
+                        for dx in -1..=1 {
+                            for dy in -1..=1 {
+                                if dx != 0 || dy != 0 {
+                                    offsets.push((dx, dy, 0));
+                                }
+                            }
+                        }
+                    } else {
+                        for dz in -1..=1 {
+                            for dy in -1..=1 {
+                                if dz != 0 || dy != 0 {
+                                    offsets.push((0, dy, dz));
+                                }
+                            }
+                        }
+                    }
+                    for (dx, dy, dz) in offsets {
+                        let np = BlockPos {
+                            x: center.x + dx,
+                            y: center.y + dy,
+                            z: center.z + dz,
+                        };
+                        let state = ev.target_world.get_block_state(np);
+                        let name = state
+                            .block_name
+                            .rsplit(':')
+                            .next()
+                            .unwrap_or(&state.block_name);
+                        if matches!(name, "air" | "cave_air" | "void_air" | "bedrock" | "barrier" | "command_block" | "chain_command_block" | "repeating_command_block") {
+                            continue;
+                        }
+                        let _ = player.break_block(np).await;
                     }
                     BREAK_3X3_BUSY.lock().unwrap().remove(&key);
                 }
@@ -1380,7 +1437,7 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
         }
         let place_state = match stack.get_item_model().await.map(|m| m.to_string()) {
             Some(model) => match block_for_item_model(&model) {
-                Some(custom) => custom.state_id,
+                Some(custom) => block_place_state_id(&custom, player.get_yaw()),
                 None => vanilla_block.default_state_id,
             },
             None => vanilla_block.default_state_id,
@@ -1796,7 +1853,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.0".into(),
+            version: "1.0.1".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),

@@ -4,9 +4,9 @@
 
 [pack]
 # URL publique du zip genere (doit etre accessible par les joueurs)
-url = "https://raw.githubusercontent.com/Nathmatt22/pumpkin-launcher/5e3880b3e79643d4979dc0a479b2c02c99e7fe5f/resourcepack/customitems.zip"
+url = "https://raw.githubusercontent.com/Nathmatt22/pumpkin-launcher/310d84903b5399f5e3501456011df21b518b2ec1/resourcepack/customitems.zip"
 # SHA1 du zip (rempli par packgen/build_pack.py)
-sha1 = "321d41671db77de441b0983643f58df9893118df"
+sha1 = "31fb0b3d63af77ec0a3defc9cf9cd511dd7bae3a"
 forced = false
 prompt = "Serveur 26.4 - packs custom"
 
@@ -83,7 +83,7 @@ state = { axis = "y" }
 
 [[blocks]]
 id = "forge"
-base = "minecraft:furnace"
+base = "minecraft:stonecutter"
 name = "Forge"
 lore = ["Clic droit pour forger des objets"]
 color = "#ff7a2f"
