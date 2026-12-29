@@ -339,6 +339,12 @@ static MINIMAP_DISABLED: LazyLock<Mutex<HashSet<(u64, u64)>>> =
 /// Joueurs ayant active le mode 3x3 de la pioche de forge.
 static PICKAXE_3X3: LazyLock<Mutex<HashSet<(u64, u64)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Amulettes equipees dans le menu custom : [regen, speed, jump, haste].
+static EQUIPPED_AMULETS: LazyLock<Mutex<HashMap<(u64, u64), [bool; 4]>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Joueurs dont le menu amulettes doit s'ouvrir au prochain tick.
+static PENDING_AMULET_MENU: LazyLock<Mutex<HashSet<(u64, u64)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 /// Garde pour eviter la recursion quand la pioche casse les blocs voisins.
 static BREAK_3X3_BUSY: LazyLock<Mutex<HashSet<(u64, u64)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -821,24 +827,8 @@ async fn refresh_passive_effect(player: &Player, effect: StatusEffectType) {
 
 /// Applique les effets des amulettes presentes dans l'inventaire.
 async fn apply_amulet_effects(player: &Player) {
-    let inventory = player.get_inventory();
-    let mut active = [false; 4];
-    let mut stacks: Vec<ItemStack> = Vec::new();
-    for slot in inventory.get_storage_contents() {
-        if let Some(stack) = slot {
-            stacks.push(stack);
-        }
-    }
-    if let Some(stack) = inventory.get_off_hand() {
-        stacks.push(stack);
-    }
-    for stack in stacks {
-        if let Some(model) = stack.get_item_model().await.map(|m| m.to_string())
-            && let Some(idx) = amulet_index_for_model(&model)
-        {
-            active[idx] = true;
-        }
-    }
+    let owned = owned_amulet_flags(player).await;
+    let equipped = equipped_amulets(player);
     let effects = [
         StatusEffectType::Regeneration,
         StatusEffectType::Speed,
@@ -846,7 +836,7 @@ async fn apply_amulet_effects(player: &Player) {
         StatusEffectType::Haste,
     ];
     for (idx, effect) in effects.into_iter().enumerate() {
-        if active[idx] {
+        if owned[idx] && equipped[idx] {
             refresh_passive_effect(player, effect).await;
         }
     }
@@ -892,6 +882,22 @@ impl EventHandler<ServerTickStartEvent> for OnServerTick {
         let Ok(ev) = event.get() else {
             return;
         };
+        // Ouverture differee des menus (un clic annule l'ecran courant).
+        let pending = {
+            let mut set = PENDING_AMULET_MENU.lock().unwrap();
+            if set.is_empty() {
+                None
+            } else {
+                Some(std::mem::take(&mut *set))
+            }
+        };
+        if let Some(pending) = pending {
+            for player in server.get_all_players() {
+                if pending.contains(&player_key(&player)) {
+                    open_amulet_menu(&player).await;
+                }
+            }
+        }
         if ev.tick % 10 != 0 {
             return;
         }
@@ -1162,21 +1168,101 @@ async fn open_forge_menu(player: &Player) {
         .await;
     gui.set_item(13, button).await;
     slots.insert(13, "__forge_amulets__".to_string());
+    // Les amulettes se forgent directement ici (clic = recevoir l'amulette).
+    for (slot, id) in [
+        (19u32, "amulet_regen"),
+        (20, "amulet_speed"),
+        (21, "amulet_jump_boost"),
+        (22, "amulet_haste"),
+    ] {
+        if let Some(stack) = build_by_id(id).await {
+            gui.set_item(slot, stack).await;
+            slots.insert(slot, id.to_string());
+        }
+    }
     MENUS.lock().unwrap().insert(player_key(player), slots);
     player.open_gui(gui).await;
     tracing::info!("Menu forge ouvert pour {}", player.get_name());
 }
 
-/// Menu des amulettes de forge.
+/// Etat des amulettes equipees pour un joueur.
+fn equipped_amulets(player: &Player) -> [bool; 4] {
+    EQUIPPED_AMULETS
+        .lock()
+        .unwrap()
+        .get(&player_key(player))
+        .copied()
+        .unwrap_or([false; 4])
+}
+
+fn set_equipped_amulet(player: &Player, idx: usize, value: bool) {
+    let mut map = EQUIPPED_AMULETS.lock().unwrap();
+    let entry = map.entry(player_key(player)).or_insert([false; 4]);
+    if idx < 4 {
+        entry[idx] = value;
+    }
+}
+
+/// Amulettes reellement presentes dans l'inventaire du joueur.
+async fn owned_amulet_flags(player: &Player) -> [bool; 4] {
+    let inventory = player.get_inventory();
+    let mut owned = [false; 4];
+    let mut stacks: Vec<ItemStack> = Vec::new();
+    for slot in inventory.get_storage_contents() {
+        if let Some(stack) = slot {
+            stacks.push(stack);
+        }
+    }
+    if let Some(stack) = inventory.get_off_hand() {
+        stacks.push(stack);
+    }
+    for stack in stacks {
+        if let Some(model) = stack.get_item_model().await.map(|m| m.to_string())
+            && let Some(idx) = amulet_index_for_model(&model)
+        {
+            owned[idx] = true;
+        }
+    }
+    owned
+}
+
+async fn build_amulet_menu_item(id: &str, equipped: bool) -> Option<ItemStack> {
+    let stack = build_by_id(id).await?;
+    if equipped {
+        stack.set_enchantment_glint_override(Some(true)).await;
+    }
+    let mut lore = stack.get_lore().await;
+    lore.push(TextComponent::from_legacy_string(if equipped {
+        "§aEquipee - clic pour retirer"
+    } else {
+        "§7Clic pour equiper"
+    }));
+    stack.set_lore(lore).await;
+    Some(stack)
+}
+
+/// Menu custom des amulettes : clic pour equiper / retirer.
 async fn open_amulet_menu(player: &Player) {
-    let gui = Gui::new(Screen::Generic9x3, TextComponent::from_legacy_string("§dAmulettes"));
+    let gui = Gui::new(
+        Screen::Generic9x3,
+        TextComponent::from_legacy_string("§dAmulettes - Equipement"),
+    );
     gui.set_allow_grab_items(false).await;
     gui.set_allow_put_items(false).await;
+    let equipped = equipped_amulets(player);
     let mut slots: HashMap<u32, String> = HashMap::new();
-    for (slot, id) in [(10u32, "amulet_regen"), (12, "amulet_speed"), (14, "amulet_jump_boost"), (16, "amulet_haste")] {
-        if let Some(stack) = build_by_id(id).await {
+    for (idx, (slot, id)) in [
+        (10u32, "amulet_regen"),
+        (12, "amulet_speed"),
+        (14, "amulet_jump_boost"),
+        (16, "amulet_haste"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let Some(stack) = build_amulet_menu_item(id, equipped[idx]).await {
             gui.set_item(slot, stack).await;
-            slots.insert(slot, id.to_string());
+            slots.insert(slot, format!("__equip__{id}"));
         }
     }
     MENUS.lock().unwrap().insert(player_key(player), slots);
@@ -1336,7 +1422,36 @@ impl EventHandler<InventoryClickEvent> for OnInventoryClick {
         let _ = event.update(|e| e.cancelled = true);
         if let Some(id) = entry {
             if id == "__forge_amulets__" {
-                open_amulet_menu(&ev.player).await;
+                PENDING_AMULET_MENU.lock().unwrap().insert(player_key(&ev.player));
+            } else if let Some(amulet_id) = id.strip_prefix("__equip__") {
+                let model = format!("custom:{amulet_id}");
+                if let Some(idx) = amulet_index_for_model(&model) {
+                    let current = equipped_amulets(&ev.player);
+                    if current[idx] {
+                        set_equipped_amulet(&ev.player, idx, false);
+                        ev.player.send_system_message(
+                            TextComponent::from_legacy_string("§7Amulette retiree."),
+                            true,
+                        );
+                    } else {
+                        let owned = owned_amulet_flags(&ev.player).await;
+                        if owned[idx] {
+                            set_equipped_amulet(&ev.player, idx, true);
+                            ev.player.send_system_message(
+                                TextComponent::from_legacy_string("§aAmulette equipee."),
+                                true,
+                            );
+                        } else {
+                            ev.player.send_system_message(
+                                TextComponent::from_legacy_string(
+                                    "§cForge d'abord cette amulette dans la forge.",
+                                ),
+                                true,
+                            );
+                        }
+                    }
+                }
+                PENDING_AMULET_MENU.lock().unwrap().insert(player_key(&ev.player));
             } else if let Some(stack) = build_by_id(&id).await {
                 ev.player
                     .get_inventory()
@@ -1919,6 +2034,26 @@ async fn ensure_overworld_volcano(server: &Server) {
     }
 }
 
+/// `/custom amulets` : ouvre le menu custom des amulettes.
+struct AmuletMenuCmd;
+
+impl CommandHandler for AmuletMenuCmd {
+    async fn handle(
+        &self,
+        sender: CommandSender,
+        _server: Server,
+        _args: ConsumedArgs,
+    ) -> std::result::Result<i32, CommandError> {
+        let Some(player) = sender.as_player() else {
+            return Err(CommandError::CommandFailed(TextComponent::text(
+                "Commande joueur uniquement.",
+            )));
+        };
+        open_amulet_menu(&player).await;
+        Ok(1)
+    }
+}
+
 /// `/custom menu` : exemple de menu custom avec un Dialog vanilla (26.4+).
 struct MenuDialogCmd;
 
@@ -2059,7 +2194,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.4".into(),
+            version: "1.0.5".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
@@ -2108,6 +2243,7 @@ impl Plugin for CustomItems {
         let volcano = CommandNode::literal("volcano").execute(VolcanoCmd);
         let menu = CommandNode::literal("menu").execute(MenuDialogCmd);
         let minimap = CommandNode::literal("minimap").execute(MinimapCmd);
+        let amulets = CommandNode::literal("amulets").execute(AmuletMenuCmd);
         let custom = Command::new(&["custom".to_string()], "Gere les items et blocs custom")
             .execute(OpenMenu)
             .then(give)
@@ -2116,6 +2252,7 @@ impl Plugin for CustomItems {
             .then(pack)
             .then(volcano)
             .then(menu)
+            .then(amulets)
             .then(minimap);
         context
             .register_command(custom, "customitems:command".to_string())
