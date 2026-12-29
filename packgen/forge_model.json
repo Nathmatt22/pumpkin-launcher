@@ -1,0 +1,382 @@
+{
+  "elements": [
+    {
+      "name": "HearthBase",
+      "from": [
+        1,
+        0,
+        1
+      ],
+      "to": [
+        15,
+        4,
+        15
+      ],
+      "texture": "forge_stone"
+    },
+    {
+      "name": "HearthPlinth",
+      "from": [
+        0,
+        0,
+        0
+      ],
+      "to": [
+        1,
+        3,
+        16
+      ],
+      "texture": "forge_stone"
+    },
+    {
+      "name": "HearthPlinth2",
+      "from": [
+        15,
+        0,
+        0
+      ],
+      "to": [
+        16,
+        3,
+        16
+      ],
+      "texture": "forge_stone"
+    },
+    {
+      "name": "TopSlab",
+      "from": [
+        1,
+        4,
+        1
+      ],
+      "to": [
+        15,
+        5,
+        15
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "CoalBed",
+      "from": [
+        4,
+        4.8,
+        4
+      ],
+      "to": [
+        12,
+        5.6,
+        12
+      ],
+      "texture": "forge_coal"
+    },
+    {
+      "name": "CoalCore",
+      "from": [
+        3,
+        5,
+        3
+      ],
+      "to": [
+        13,
+        5.4,
+        13
+      ],
+      "texture": "forge_coal"
+    },
+    {
+      "name": "BackWall",
+      "from": [
+        3,
+        5,
+        2
+      ],
+      "to": [
+        13,
+        13,
+        5
+      ],
+      "texture": "forge_stone"
+    },
+    {
+      "name": "Chimney",
+      "from": [
+        6,
+        12,
+        2
+      ],
+      "to": [
+        10,
+        16,
+        5
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "ChimneyRim",
+      "from": [
+        5.5,
+        14,
+        1.5
+      ],
+      "to": [
+        10.5,
+        15.5,
+        5.5
+      ],
+      "texture": "forge_stone"
+    },
+    {
+      "name": "Hood",
+      "from": [
+        3,
+        9,
+        5
+      ],
+      "to": [
+        13,
+        11,
+        9
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "HoodLip",
+      "from": [
+        2.5,
+        8.5,
+        8.5
+      ],
+      "to": [
+        13.5,
+        9.5,
+        10
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "GrateA",
+      "from": [
+        5,
+        5.4,
+        3
+      ],
+      "to": [
+        6,
+        6.0,
+        13
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "GrateB",
+      "from": [
+        8,
+        5.4,
+        3
+      ],
+      "to": [
+        9,
+        6.0,
+        13
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "GrateC",
+      "from": [
+        11,
+        5.4,
+        3
+      ],
+      "to": [
+        12,
+        6.0,
+        13
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "GrateD",
+      "from": [
+        3,
+        5.4,
+        5
+      ],
+      "to": [
+        13,
+        6.0,
+        6
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "GrateE",
+      "from": [
+        3,
+        5.4,
+        8
+      ],
+      "to": [
+        13,
+        6.0,
+        9
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "GrateF",
+      "from": [
+        3,
+        5.4,
+        11
+      ],
+      "to": [
+        13,
+        6.0,
+        12
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "SideWallL",
+      "from": [
+        1,
+        4,
+        4
+      ],
+      "to": [
+        3,
+        7,
+        13
+      ],
+      "texture": "forge_stone"
+    },
+    {
+      "name": "SideWallR",
+      "from": [
+        13,
+        4,
+        4
+      ],
+      "to": [
+        15,
+        7,
+        13
+      ],
+      "texture": "forge_stone"
+    },
+    {
+      "name": "AnvilBase",
+      "from": [
+        11,
+        5,
+        10
+      ],
+      "to": [
+        15,
+        7,
+        14
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "AnvilTop",
+      "from": [
+        10.5,
+        7,
+        10.5
+      ],
+      "to": [
+        15.5,
+        8.5,
+        14.5
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "AnvilHorn",
+      "from": [
+        15,
+        7,
+        11.5
+      ],
+      "to": [
+        16,
+        8.0,
+        13.5
+      ],
+      "texture": "forge_iron"
+    },
+    {
+      "name": "HammerHead",
+      "from": [
+        9.5,
+        8.5,
+        6.2
+      ],
+      "to": [
+        11.5,
+        10,
+        7.4
+      ],
+      "texture": "forge_stone"
+    },
+    {
+      "name": "HammerHandle",
+      "from": [
+        10.3,
+        6.0,
+        6.6
+      ],
+      "to": [
+        10.7,
+        9.0,
+        7.0
+      ],
+      "texture": "forge_wood"
+    },
+    {
+      "name": "BellowsTop",
+      "from": [
+        4,
+        6,
+        12.5
+      ],
+      "to": [
+        9,
+        6.8,
+        15.5
+      ],
+      "texture": "forge_wood"
+    },
+    {
+      "name": "BellowsBase",
+      "from": [
+        4.5,
+        5,
+        13
+      ],
+      "to": [
+        8.5,
+        6,
+        15
+      ],
+      "texture": "forge_wood"
+    },
+    {
+      "name": "BellowsNozzle",
+      "from": [
+        9,
+        5.5,
+        13.2
+      ],
+      "to": [
+        10.5,
+        6.4,
+        14.8
+      ],
+      "texture": "forge_iron"
+    }
+  ]
+}

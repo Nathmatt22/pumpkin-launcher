@@ -172,6 +172,170 @@ def draw_ore(rgb):
     return px
 
 
+def draw_pickaxe(rgb):
+    px = blank()
+    steel = (170, 176, 188)
+    light = (222, 228, 238)
+    dark = (82, 88, 100)
+    wood = (126, 78, 40)
+    wood_dark = (82, 48, 24)
+    for i in range(1, 12):
+        x, y = i, 15 - i
+        if 0 <= x < 16 and 0 <= y < 16:
+            px[y][x] = wood + (255,)
+        if x - 1 >= 0:
+            px[y][x - 1] = wood_dark + (255,)
+    head = [(6, 2), (7, 1), (8, 1), (9, 2), (10, 2), (11, 3), (12, 4), (13, 5), (14, 6), (14, 7), (15, 8)]
+    for x, y in head:
+        if 0 <= x < 16 and 0 <= y < 16:
+            px[y][x] = steel + (255,)
+        if y - 1 >= 0 and 0 <= x < 16:
+            px[y - 1][x] = light + (255,)
+        if y + 1 < 16 and 0 <= x < 16:
+            px[y + 1][x] = dark + (255,)
+    for x, y in ((11, 2), (12, 3), (13, 4)):
+        px[y][x] = rgb + (255,)
+    return px
+
+
+def draw_chestplate(rgb):
+    px = blank()
+    steel = (150, 156, 168)
+    light = (214, 220, 232)
+    dark = (76, 82, 94)
+    for y in range(3, 12):
+        for x in range(3, 13):
+            if y == 3 and x in (5, 6, 7, 8, 9, 10):
+                continue
+            dist_edge = min(x - 3, 12 - x, y - 3, 11 - y)
+            if dist_edge == 0:
+                px[y][x] = dark + (255,)
+            elif dist_edge == 1:
+                px[y][x] = light + (255,)
+            else:
+                px[y][x] = steel + (255,)
+    for y in range(4, 8):
+        for x in range(4, 12):
+            if (x + y) % 5 == 0:
+                px[y][x] = dark + (255,)
+    for x in range(5, 11):
+        px[7][x] = rgb + (255,)
+        px[8][x] = shade(rgb, 0.75) + (255,)
+    for y in (4, 5, 6):
+        px[y][7] = rgb + (255,)
+        px[y][8] = rgb + (255,)
+    return px
+
+
+def draw_forge_stone():
+    px = blank()
+    base = (96, 94, 102)
+    for y in range(16):
+        for x in range(16):
+            n = (x * 37 + y * 91 + x * y * 7) % 19
+            if n in (0, 1, 2):
+                c = shade(base, 0.72)
+            elif n in (3, 4):
+                c = shade(base, 1.16)
+            else:
+                c = base
+            px[y][x] = c + (255,)
+    for y in (0, 7, 8, 15):
+        for x in range(16):
+            px[y][x] = shade(base, 0.5) + (255,)
+    for y in range(16):
+        for x in ((4, 12) if y < 7 else (8, 0)):
+            px[y][x] = shade(base, 0.62) + (255,)
+    return px
+
+
+def draw_forge_iron():
+    px = blank()
+    base = (52, 56, 66)
+    for y in range(16):
+        for x in range(16):
+            n = (x * 29 + y * 53) % 13
+            if x in (0, 15) or y in (0, 15):
+                c = shade(base, 0.55)
+            elif x in (1, 14) or y in (1, 14):
+                c = shade(base, 1.3)
+            elif n in (0, 1):
+                c = shade(base, 0.8)
+            elif n == 2:
+                c = shade(base, 1.12)
+            else:
+                c = base
+            px[y][x] = c + (255,)
+    rivet = (150, 156, 170)
+    for cx, cy in ((3, 3), (12, 3), (3, 12), (12, 12)):
+        px[cy][cx] = rivet + (255,)
+        px[cy][cx + 1] = shade(rivet, 0.7) + (255,)
+    return px
+
+
+def draw_forge_coal():
+    px = blank()
+    for y in range(16):
+        for x in range(16):
+            n = (x * 31 + y * 47 + x * y * 5) % 23
+            if n in (0, 1, 2):
+                c = (255, 196, 64)
+            elif n in (3, 4, 5):
+                c = (255, 112, 24)
+            elif n in (6, 7):
+                c = (196, 44, 12)
+            elif n in (8, 9, 10):
+                c = (44, 36, 36)
+            else:
+                c = (24, 21, 22)
+            px[y][x] = c + (255,)
+    return px
+
+
+def draw_forge_wood():
+    px = blank()
+    base = (102, 64, 36)
+    for y in range(16):
+        for x in range(16):
+            n = (x * 17 + y * 71) % 11
+            if y in (0, 5, 10, 15):
+                c = shade(base, 0.55)
+            elif n == 0:
+                c = shade(base, 0.75)
+            elif n == 1:
+                c = shade(base, 1.18)
+            else:
+                c = base
+            px[y][x] = c + (255,)
+    return px
+
+
+def build_forge_model():
+    import os as _os
+    model_path = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "forge_model.json")
+    with open(model_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    textures = {
+        "forge_stone": "custom:block/forge_stone",
+        "forge_iron": "custom:block/forge_iron",
+        "forge_coal": "custom:block/forge_coal",
+        "forge_wood": "custom:block/forge_wood",
+        "particle": "custom:block/forge_stone",
+    }
+    elements = []
+    for part in data["elements"]:
+        tex = part["texture"]
+        faces = {}
+        for face in ("north", "south", "east", "west", "up", "down"):
+            faces[face] = {"texture": f"#{tex}", "uv": [0, 0, 16, 16]}
+        elements.append({"from": part["from"], "to": part["to"], "faces": faces})
+    return {
+        "parent": "minecraft:block/block",
+        "textures": textures,
+        "elements": elements,
+    }
+
+
 BASE_PROPERTIES = {
     "furnace": {
         "facing": ["north", "east", "south", "west"],
@@ -598,7 +762,14 @@ def build_pack(cfg, out_path):
         base = item.get("base", "minecraft:paper").split(":")[-1]
         rgb = hex_to_rgb(item.get("color"))
         is_tool = any(k in base for k in ("sword", "axe", "pickaxe", "shovel", "hoe"))
-        pixels = draw_sword(rgb) if is_tool else draw_gem(rgb)
+        if "pickaxe" in base:
+            pixels = draw_pickaxe(rgb)
+        elif "chestplate" in base:
+            pixels = draw_chestplate(rgb)
+        elif is_tool:
+            pixels = draw_sword(rgb)
+        else:
+            pixels = draw_gem(rgb)
         write_png(os.path.join(custom, "textures", "item", item_id + ".png"), pixels)
         write_json(
             os.path.join(custom, "items", item_id + ".json"),
@@ -618,18 +789,34 @@ def build_pack(cfg, out_path):
     for block in cfg["blocks"]:
         block_id = block["id"]
         rgb = hex_to_rgb(block.get("color"))
-        pixels = draw_ore(rgb) if block.get("ore") else draw_block(rgb)
-        write_png(
-            os.path.join(custom, "textures", "block", block_id + ".png"),
-            pixels,
-        )
-        write_json(
-            os.path.join(custom, "models", "block", block_id + ".json"),
-            {
-                "parent": "minecraft:block/cube_all",
-                "textures": {"all": f"custom:block/{block_id}"},
-            },
-        )
+        if block.get("model") == "forge":
+            for tex_name, tex_pixels in (
+                ("forge_stone", draw_forge_stone()),
+                ("forge_iron", draw_forge_iron()),
+                ("forge_coal", draw_forge_coal()),
+                ("forge_wood", draw_forge_wood()),
+            ):
+                write_png(
+                    os.path.join(custom, "textures", "block", tex_name + ".png"),
+                    tex_pixels,
+                )
+            write_json(
+                os.path.join(custom, "models", "block", block_id + ".json"),
+                build_forge_model(),
+            )
+        else:
+            pixels = draw_ore(rgb) if block.get("ore") else draw_block(rgb)
+            write_png(
+                os.path.join(custom, "textures", "block", block_id + ".png"),
+                pixels,
+            )
+            write_json(
+                os.path.join(custom, "models", "block", block_id + ".json"),
+                {
+                    "parent": "minecraft:block/cube_all",
+                    "textures": {"all": f"custom:block/{block_id}"},
+                },
+            )
         # L'item du bloc utilise le modele de bloc (transforms vanilla incluses)
         write_json(
             os.path.join(custom, "items", block_id + ".json"),
