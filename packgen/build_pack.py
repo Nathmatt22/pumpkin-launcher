@@ -901,10 +901,146 @@ def draw_gui_chest():
     return px
 
 
+def draw_gui_amulet():
+    """Fond du menu amulettes (shulker_box.png) : arcane violet, lumieres cyan et etoiles."""
+    w = h = 256
+    px = [[(0, 0, 0, 0) for _ in range(w)] for _ in range(h)]
+    height = 166
+    outline = (14, 8, 30, 255)
+    hi = (176, 230, 255, 255)
+    hi2 = (96, 150, 232, 255)
+    sh1 = (94, 54, 164, 255)
+    sh2 = (52, 26, 102, 255)
+    fill_base = (34, 24, 62)
+    slot_dark = (22, 14, 42, 255)
+    slot_hi = (148, 114, 224, 255)
+    slot_bg = (62, 48, 106)
+    slot_inner_dark = (42, 30, 78, 255)
+    slot_inner_hi = (98, 80, 152, 255)
+    gem_cyan = (126, 232, 255, 255)
+    gem_pink = (255, 128, 214, 255)
+    gem_white = (236, 226, 255, 255)
+    gem_sh = (40, 24, 78, 255)
+
+    def rnd(x, y, salt=0):
+        n = (x * 374761393 + y * 668265263 + salt * 1442695041) & 0xFFFFFFFF
+        n = ((n ^ (n >> 13)) * 1274126177) & 0xFFFFFFFF
+        return ((n ^ (n >> 16)) & 0xFF) / 255.0
+
+    def inside(x, y):
+        if x < 0 or y < 0 or x >= 176 or y >= height:
+            return False
+        if x + y < 2:
+            return False
+        if (175 - x) + y < 2:
+            return False
+        if x + (height - 1 - y) < 2:
+            return False
+        if (175 - x) + (height - 1 - y) < 2:
+            return False
+        return True
+
+    # Panneau principal : bord cyan lumineux, ombre violette, pierre arcane
+    for y in range(height):
+        for x in range(176):
+            if not inside(x, y):
+                continue
+            edge = not (inside(x - 1, y) and inside(x + 1, y) and inside(x, y - 1) and inside(x, y + 1))
+            if edge:
+                px[y][x] = outline
+            elif x <= 2 or y <= 2:
+                px[y][x] = hi if (x == 1 or y == 1) else hi2
+            elif x >= 173 or y >= height - 3:
+                px[y][x] = sh1 if (x == 174 or y == height - 2) else sh2
+            else:
+                v = int((rnd(x, y, 3) - 0.5) * 14)
+                px[y][x] = (
+                    max(0, min(255, fill_base[0] + v)),
+                    max(0, min(255, fill_base[1] + v)),
+                    max(0, min(255, fill_base[2] + v + (v // 2))),
+                    255,
+                )
+
+    # Etoiles et poussieres magiques dans le fond
+    for i in range(70):
+        sx = 4 + int(rnd(i, 1, 7) * 168) % 168
+        sy = 4 + int(rnd(i, 2, 11) * 158) % 158
+        if not (5 <= sx <= 170 and 5 <= sy <= height - 6):
+            continue
+        r = rnd(i, 3, 5)
+        col = gem_cyan if r < 0.35 else (gem_pink if r < 0.65 else (gem_white if r < 0.85 else hi2))
+        px[sy][sx] = col
+        if r > 0.93:
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if 4 <= sx + dx <= 171 and 4 <= sy + dy <= height - 5:
+                    px[sy + dy][sx + dx] = col
+
+    # Gemmes de coin
+    for gx, gy, col in ((5, 5, gem_cyan), (169, 5, gem_pink), (5, 158, gem_pink), (169, 158, gem_cyan)):
+        px[gy][gx] = col
+        px[gy][gx + 1] = col
+        px[gy + 1][gx] = col
+        px[gy + 1][gx + 1] = gem_sh
+
+    def draw_slot(sx, sy):
+        x0, y0 = sx - 1, sy - 1
+        for yy in range(18):
+            for xx in range(18):
+                if yy == 0 or xx == 0:
+                    col = slot_dark
+                elif yy == 17 or xx == 17:
+                    col = slot_hi
+                else:
+                    v = int((rnd(sx + xx, sy + yy, 4) - 0.5) * 10)
+                    col = (
+                        max(0, min(255, slot_bg[0] + v)),
+                        max(0, min(255, slot_bg[1] + v)),
+                        max(0, min(255, slot_bg[2] + v)),
+                        255,
+                    )
+                px[y0 + yy][x0 + xx] = col
+        for xx in range(1, 17):
+            px[sy][sx - 1 + xx] = slot_inner_dark
+            px[sy + 16][sx - 1 + xx] = slot_inner_hi
+        for yy in range(1, 17):
+            px[sy - 1 + yy][sx] = slot_inner_dark
+            px[sy - 1 + yy][sx + 16] = slot_inner_hi
+
+    # 3 rangees de coffre (27 cases)
+    for r in range(3):
+        for c in range(9):
+            draw_slot(8 + 18 * c, 18 + 18 * r)
+    # Inventaire du joueur (3 rangees + hotbar)
+    for r in range(3):
+        for c in range(9):
+            draw_slot(8 + 18 * c, 84 + 18 * r)
+    for c in range(9):
+        draw_slot(8 + 18 * c, 142)
+
+    # Frise de runes entre le coffre et l'inventaire (y 72..82)
+    for idx, cx in enumerate([14, 32, 50, 68, 108, 126, 144, 162]):
+        col = gem_cyan if idx % 2 == 0 else gem_pink
+        px[77][cx] = col
+        px[77][cx + 1] = col
+        px[76][cx] = gem_white
+        px[78][cx + 1] = hi2
+        px[77][cx - 4] = hi2
+        px[77][cx + 5] = hi2
+    # Etoile centrale de la frise
+    px[77][86] = gem_white
+    px[77][87] = gem_white
+    px[76][86] = gem_cyan
+    px[78][87] = gem_pink
+    px[75][86] = gem_cyan
+    px[79][87] = gem_cyan
+    return px
+
+
 def build_gui_chest(work):
     folder = os.path.join(work, "assets", "minecraft", "textures", "gui", "container")
     os.makedirs(folder, exist_ok=True)
     write_png(os.path.join(folder, "generic_54.png"), draw_gui_chest())
+    write_png(os.path.join(folder, "shulker_box.png"), draw_gui_amulet())
 
 
 def build_hud_font(work):
