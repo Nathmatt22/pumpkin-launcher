@@ -39,6 +39,7 @@ use pumpkin_plugin_api::{
             get_all_blocks, get_block_by_name, resolve_block_state,
         },
     },
+    persistent_data::PersistentDataHolder,
     register_plugin,
 };
 
@@ -282,6 +283,17 @@ impl EventHandler<PlayerJoinEvent> for OnJoin {
         let pkey = player_key(&join.player);
         MINIMAP_DISABLED.lock().unwrap().remove(&pkey);
         MINIMAP_ACTIVE.lock().unwrap().remove(&pkey);
+        // Recharge les amulettes actives sauvegardees.
+        if let Some(mask) = join.player.get_string("customitems", "amulet_active").await {
+            let bytes = mask.as_bytes();
+            if bytes.len() == 4 {
+                let mut flags = [false; 4];
+                for (i, b) in bytes.iter().enumerate() {
+                    flags[i] = *b == b'1';
+                }
+                EQUIPPED_AMULETS.lock().unwrap().insert(pkey, flags);
+            }
+        }
         send_pack(&join.player).await;
     }
 }
@@ -1209,6 +1221,33 @@ async fn open_amulet_menu(player: &Player) {
     );
     gui.set_allow_grab_items(true).await;
     gui.set_allow_put_items(true).await;
+    // Restaure les amulettes laissees dans le menu.
+    let saved = player
+        .get_string("customitems", "amulet_menu")
+        .await
+        .unwrap_or_default();
+    for entry in saved.split(';') {
+        let parts: Vec<&str> = entry.split(',').collect();
+        if parts.len() != 3 {
+            continue;
+        }
+        let Ok(slot) = parts[0].parse::<u32>() else {
+            continue;
+        };
+        let Ok(count) = parts[2].parse::<u8>() else {
+            continue;
+        };
+        if slot >= 27 || !parts[1].starts_with("amulet_") {
+            continue;
+        }
+        if amulet_index_for_model(&format!("custom:{}", parts[1])).is_none() {
+            continue;
+        }
+        if let Some(stack) = build_by_id(parts[1]).await {
+            stack.set_count(count.max(1)).await;
+            gui.set_item(slot, stack).await;
+        }
+    }
     let inventory = gui.get_inventory().await;
     let key = player_key(player);
     AMULET_GUI_INV.lock().unwrap().insert(key, inventory);
@@ -1403,23 +1442,41 @@ impl EventHandler<InventoryCloseEvent> for OnInventoryClose {
         let Some(inv) = inv else {
             return;
         };
-        // Les amulettes deposees dans le menu deviennent les amulettes actives.
+        // Les amulettes restent stockees dans le menu et deviennent actives.
         let mut flags = [false; 4];
+        let mut saved_entries: Vec<String> = Vec::new();
         let mut to_return: Vec<ItemStack> = Vec::new();
-        for slot in inv.get_all_items() {
-            let Some(stack) = slot else {
+        for (slot, item) in inv.get_all_items().into_iter().enumerate() {
+            let Some(stack) = item else {
                 continue;
             };
-            if let Some(model) = stack.get_item_model().await.map(|m| m.to_string())
+            let model = stack.get_item_model().await.map(|m| m.to_string());
+            let count = stack.get_count().await;
+            if let Some(model) = model
                 && let Some(idx) = amulet_index_for_model(&model)
+                && let Some(id) = model.strip_prefix("custom:")
+                && id.starts_with("amulet_")
             {
                 flags[idx] = true;
+                saved_entries.push(format!("{slot},{id},{count}"));
+            } else {
+                // Seules les amulettes restent dans le menu ; le reste est rendu.
+                to_return.push(stack);
             }
-            to_return.push(stack);
         }
         EQUIPPED_AMULETS.lock().unwrap().insert(key, flags);
+        let saved = saved_entries.join(";");
+        ev.player
+            .set_string("customitems", "amulet_menu", &saved)
+            .await;
+        let mask: String = flags
+            .iter()
+            .map(|b| if *b { '1' } else { '0' })
+            .collect();
+        ev.player
+            .set_string("customitems", "amulet_active", &mask)
+            .await;
         inv.clear().await;
-        // Rend tous les items au joueur (aucune perte en fermant le menu).
         for stack in to_return {
             ev.player.get_inventory().give_item(stack, true).await;
         }
@@ -2167,7 +2224,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.6".into(),
+            version: "1.0.7".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
