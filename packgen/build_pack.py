@@ -793,6 +793,120 @@ void main() {
 }
 """
 
+def draw_gui_chest():
+    """Fond de menu coffre custom (generic_54.png) : pierre sombre et bronze dore."""
+    w = h = 256
+    px = [[(0, 0, 0, 0) for _ in range(w)] for _ in range(h)]
+    outline = (16, 10, 8, 255)
+    gold_hi = (240, 198, 104, 255)
+    gold_mid = (168, 118, 50, 255)
+    bronze_sh = (92, 54, 28, 255)
+    bronze_dk = (56, 32, 18, 255)
+    fill_base = (52, 45, 58)
+    slot_dark = (30, 24, 28, 255)
+    slot_hi = (176, 140, 88, 255)
+    slot_bg = (88, 78, 90)
+    slot_inner_dark = (62, 54, 64, 255)
+    slot_inner_hi = (112, 98, 102, 255)
+    rivet = (226, 180, 86, 255)
+    rivet_sh = (120, 78, 34, 255)
+
+    def rnd(x, y, salt=0):
+        n = (x * 374761393 + y * 668265263 + salt * 1442695041) & 0xFFFFFFFF
+        n = ((n ^ (n >> 13)) * 1274126177) & 0xFFFFFFFF
+        return ((n ^ (n >> 16)) & 0xFF) / 255.0
+
+    def inside(x, y):
+        if x < 0 or y < 0 or x >= 176 or y >= 222:
+            return False
+        if x + y < 2:
+            return False
+        if (175 - x) + y < 2:
+            return False
+        if x + (221 - y) < 2:
+            return False
+        if (175 - x) + (221 - y) < 2:
+            return False
+        return True
+
+    # Panneau principal avec bord dore et ombre bronze
+    for y in range(222):
+        for x in range(176):
+            if not inside(x, y):
+                continue
+            edge = not (inside(x - 1, y) and inside(x + 1, y) and inside(x, y - 1) and inside(x, y + 1))
+            if edge:
+                px[y][x] = outline
+            elif x <= 2 or y <= 2:
+                px[y][x] = gold_hi if (x == 1 or y == 1) else gold_mid
+            elif x >= 173 or y >= 219:
+                px[y][x] = bronze_sh if (x == 174 or y == 220) else bronze_dk
+            else:
+                v = int((rnd(x, y, 1) - 0.5) * 12)
+                # petites dalles de pierre sombre
+                if (x % 24 == 0) or (y % 24 == 0):
+                    v -= 7
+                px[y][x] = (
+                    max(0, min(255, fill_base[0] + v)),
+                    max(0, min(255, fill_base[1] + v)),
+                    max(0, min(255, fill_base[2] + v)),
+                    255,
+                )
+
+    # Rivets aux coins
+    for rx, ry in ((5, 5), (169, 5), (5, 215), (169, 215)):
+        px[ry][rx] = rivet
+        px[ry][rx + 1] = rivet
+        px[ry + 1][rx] = rivet
+        px[ry + 1][rx + 1] = rivet_sh
+
+    def draw_slot(sx, sy):
+        # Cellule 18x18 : ombre haut/gauche, liseré dore bas/droite, fond sombre
+        x0, y0 = sx - 1, sy - 1
+        for yy in range(18):
+            for xx in range(18):
+                if yy == 0 or xx == 0:
+                    col = slot_dark
+                elif yy == 17 or xx == 17:
+                    col = slot_hi
+                else:
+                    v = int((rnd(sx + xx, sy + yy, 2) - 0.5) * 8)
+                    col = (
+                        max(0, min(255, slot_bg[0] + v)),
+                        max(0, min(255, slot_bg[1] + v)),
+                        max(0, min(255, slot_bg[2] + v)),
+                        255,
+                    )
+                px[y0 + yy][x0 + xx] = col
+        # bevel interieur leger
+        for xx in range(1, 17):
+            px[sy][sx - 1 + xx] = slot_inner_dark
+        for yy in range(1, 17):
+            px[sy - 1 + yy][sx] = slot_inner_dark
+        for xx in range(1, 17):
+            px[sy + 16][sx - 1 + xx] = slot_inner_hi
+        for yy in range(1, 17):
+            px[sy - 1 + yy][sx + 16] = slot_inner_hi
+
+    # 6 rangees de coffre (les menus 9x3 n'utilisent que les 3 premieres)
+    for r in range(6):
+        for c in range(9):
+            draw_slot(8 + 18 * c, 18 + 18 * r)
+    # Inventaire du joueur (3 rangees + hotbar)
+    for r in range(3):
+        for c in range(9):
+            draw_slot(8 + 18 * c, 140 + 18 * r)
+    for c in range(9):
+        draw_slot(8 + 18 * c, 198)
+    return px
+
+
+def build_gui_chest(work):
+    folder = os.path.join(work, "assets", "minecraft", "textures", "gui", "container")
+    os.makedirs(folder, exist_ok=True)
+    write_png(os.path.join(folder, "generic_54.png"), draw_gui_chest())
+
+
 def build_hud_font(work):
     # Palette proche de Xaero : couleurs naturelles, peu contrastees dans une tuile.
     grass = ["#446b2c", "#4f7a32", "#5a8839", "#4a7230"]
@@ -1078,6 +1192,7 @@ def build_pack(cfg, out_path):
             {"variants": variants},
         )
 
+    build_gui_chest(work)
     build_hud_font(work)
 
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
