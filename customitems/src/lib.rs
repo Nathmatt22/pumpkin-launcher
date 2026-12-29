@@ -16,8 +16,8 @@ use pumpkin_plugin_api::{
     commands::{CommandHandler, CommandSuggestionHandler},
     events::{
         BlockBreakEvent, BlockPlaceEvent, BlockRedstoneEvent, DialogClickActionEvent, EventHandler,
-        EventRef, InventoryClickEvent, InventoryCloseEvent, NotePlayEvent, PlayerInteractEvent,
-        PlayerJoinEvent, ServerTickStartEvent,
+        EventRef, InventoryClickEvent, InventoryCloseEvent, NotePlayEvent, PacketReceivedEvent,
+        PlayerInteractEvent, PlayerJoinEvent, ServerTickStartEvent,
     },
 
     host::{
@@ -343,7 +343,12 @@ static PICKAXE_3X3: LazyLock<Mutex<HashSet<(u64, u64)>>> =
 static BREAK_3X3_BUSY: LazyLock<Mutex<HashSet<(u64, u64)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 const FORGE_PICKAXE_MODEL: &str = "custom:forge_pickaxe";
+const FORGE_PICKAXE_ACTIVE_MODEL: &str = "custom:forge_pickaxe_3x3";
 const FORGE_CHESTPLATE_MODEL: &str = "custom:forge_chestplate";
+
+fn is_forge_pickaxe_model(model: Option<&str>) -> bool {
+    model.is_some_and(|m| m == FORGE_PICKAXE_MODEL || m == FORGE_PICKAXE_ACTIVE_MODEL)
+}
 /// Joueurs dont la boss bar mini-map est deja affichee.
 static MINIMAP_ACTIVE: LazyLock<Mutex<HashSet<(u64, u64)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -762,6 +767,29 @@ impl CommandHandler for MinimapCmd {
     }
 }
 
+/// Met a jour le modele de la pioche de forge selon le mode 3x3.
+async fn refresh_forge_pickaxe_model(player: &Player) {
+    let Some(stack) = player.get_inventory().get_main_hand() else {
+        return;
+    };
+    let Some(model) = stack.get_item_model().await.map(|m| m.to_string()) else {
+        return;
+    };
+    if !is_forge_pickaxe_model(Some(model.as_str())) {
+        return;
+    }
+    let active = PICKAXE_3X3.lock().unwrap().contains(&player_key(player));
+    let wanted = if active {
+        FORGE_PICKAXE_ACTIVE_MODEL
+    } else {
+        FORGE_PICKAXE_MODEL
+    };
+    if model != wanted {
+        stack.set_item_model(Some(wanted.to_string())).await;
+        player.get_inventory().set_main_hand(Some(stack)).await;
+    }
+}
+
 /// Applique Resistance tant que le plastron de forge est porte.
 async fn apply_forge_chestplate(player: &Player) {
     let inventory = player.get_inventory();
@@ -807,6 +835,7 @@ impl EventHandler<ServerTickStartEvent> for OnServerTick {
         }
         let disabled = MINIMAP_DISABLED.lock().unwrap().clone();
         for player in server.get_all_players() {
+            refresh_forge_pickaxe_model(&player).await;
             apply_forge_chestplate(&player).await;
             if disabled.contains(&player_key(&player)) || player.as_java().is_none() {
                 continue;
@@ -1250,12 +1279,10 @@ impl EventHandler<BlockBreakEvent> for OnBlockBreak {
             if !busy {
                 let active = PICKAXE_3X3.lock().unwrap().contains(&key);
                 let holding = match player.get_inventory().get_main_hand() {
-                    Some(stack) => stack
-                        .get_item_model()
-                        .await
-                        .map(|m| m.to_string())
-                        .as_deref()
-                        == Some(FORGE_PICKAXE_MODEL),
+                    Some(stack) => {
+                        let model = stack.get_item_model().await.map(|m| m.to_string());
+                        is_forge_pickaxe_model(model.as_deref())
+                    }
                     None => false,
                 };
                 if active && holding {
@@ -1382,7 +1409,7 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
             Some(stack) => stack.get_item_model().await.map(|m| m.to_string()),
             None => None,
         };
-        if main_model.as_deref() == Some(FORGE_PICKAXE_MODEL) {
+        if is_forge_pickaxe_model(main_model.as_deref()) {
             let _ = event.update(|e| e.cancelled = true);
             let key = player_key(&player);
             let enabled = {
@@ -1394,6 +1421,15 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
                     true
                 }
             };
+            if let Some(stack) = player.get_inventory().get_main_hand() {
+                let wanted = if enabled {
+                    FORGE_PICKAXE_ACTIVE_MODEL
+                } else {
+                    FORGE_PICKAXE_MODEL
+                };
+                stack.set_item_model(Some(wanted.to_string())).await;
+                player.get_inventory().set_main_hand(Some(stack)).await;
+            }
             if enabled {
                 player.send_system_message(
                     TextComponent::from_legacy_string("§6Pioche de forge : §amode 3x3 ACTIVÉ"),
@@ -1784,6 +1820,37 @@ impl CommandHandler for MenuDialogCmd {
     }
 }
 
+/// Clic molette (pick block) sur un bloc custom : donne l'item custom, pas le bloc de base.
+struct OnPacketReceived;
+
+impl EventHandler<PacketReceivedEvent> for OnPacketReceived {
+    async fn handle(&self, _server: Server, event: EventRef<'_, PacketReceivedEvent>) {
+        let Ok(ev) = event.get() else {
+            return;
+        };
+        let pos = match &ev.packet {
+            pumpkin_plugin_api::host::event::ServerboundPacket::Java(
+                pumpkin_plugin_api::host::java_packets::ServerboundPacket::SPickItemFromBlock(data),
+            ) => {
+                let (x, y, z) = data.pos;
+                BlockPos { x, y, z }
+            }
+            _ => return,
+        };
+        let player = ev.player;
+        let world = player.get_world();
+        let Some(block) = custom_block_at(&world, pos) else {
+            return;
+        };
+        let block_id = block.id.clone();
+        let _ = event.update(|e| e.cancelled = true);
+        if let Some(stack) = build_by_id(&block_id).await {
+            let _ = player.get_inventory().give_item(stack, true).await;
+        }
+        tracing::info!("Pick block custom {} pour {}", block_id, player.get_name());
+    }
+}
+
 /// Clic sur un bouton custom du Dialog.
 struct OnDialogClick;
 
@@ -1853,7 +1920,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.1".into(),
+            version: "1.0.2".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
@@ -1953,6 +2020,11 @@ impl Plugin for CustomItems {
         );
         context.register_event_handler::<DialogClickActionEvent, _>(
             OnDialogClick,
+            EventPriority::Normal,
+            true,
+        );
+        context.register_event_handler::<PacketReceivedEvent, _>(
+            OnPacketReceived,
             EventPriority::Normal,
             true,
         );

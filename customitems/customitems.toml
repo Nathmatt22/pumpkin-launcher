@@ -4,9 +4,9 @@
 
 [pack]
 # URL publique du zip genere (doit etre accessible par les joueurs)
-url = "https://raw.githubusercontent.com/Nathmatt22/pumpkin-launcher/310d84903b5399f5e3501456011df21b518b2ec1/resourcepack/customitems.zip"
+url = "https://raw.githubusercontent.com/Nathmatt22/pumpkin-launcher/bf59440570d41e65d121a32b9a921b831f58f62a/resourcepack/customitems.zip"
 # SHA1 du zip (rempli par packgen/build_pack.py)
-sha1 = "31fb0b3d63af77ec0a3defc9cf9cd511dd7bae3a"
+sha1 = "5d609df3b87a5acf1769afb84b7712d08a16702d"
 forced = false
 prompt = "Serveur 26.4 - packs custom"
 
@@ -30,14 +30,14 @@ id = "forge_pickaxe"
 base = "minecraft:diamond_pickaxe"
 name = "Pioche de forge"
 lore = ["Clic droit sur un bloc : active le mode 3x3"]
-color = "#ff7a2f"
+color = "#4aedd9"
 
 [[items]]
 id = "forge_chestplate"
 base = "minecraft:diamond_chestplate"
 name = "Plastron de forge"
 lore = ["Porte-le pour gagner Resistance"]
-color = "#ff7a2f"
+color = "#4aedd9"
 
 [[items]]
 id = "sapphire_gem"
