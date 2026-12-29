@@ -1175,17 +1175,6 @@ async fn open_forge_menu(player: &Player) {
         gui.set_item(15, stack).await;
         slots.insert(15, "forge_chestplate".to_string());
     }
-    let button = ItemStack::of("minecraft:amethyst_shard", 1);
-    button
-        .set_custom_name(Some(TextComponent::from_legacy_string("§dAmulettes")))
-        .await;
-    button
-        .set_lore(vec![TextComponent::from_legacy_string(
-            "§7Ouvre le menu des amulettes",
-        )])
-        .await;
-    gui.set_item(13, button).await;
-    slots.insert(13, "__forge_amulets__".to_string());
     // Les amulettes se forgent directement ici (clic = recevoir l'amulette).
     for (slot, id) in [
         (19u32, "amulet_regen"),
@@ -1411,15 +1400,13 @@ impl EventHandler<InventoryClickEvent> for OnInventoryClick {
             }
         };
         let _ = event.update(|e| e.cancelled = true);
-        if let Some(id) = entry {
-            if id == "__forge_amulets__" {
-                PENDING_AMULET_MENU.lock().unwrap().insert(player_key(&ev.player));
-            } else if let Some(stack) = build_by_id(&id).await {
-                ev.player
-                    .get_inventory()
-                    .give_item(stack, true)
-                    .await;
-            }
+        if let Some(id) = entry
+            && let Some(stack) = build_by_id(&id).await
+        {
+            ev.player
+                .get_inventory()
+                .give_item(stack, true)
+                .await;
         }
     }
 }
@@ -2224,7 +2211,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.7".into(),
+            version: "1.0.8".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
