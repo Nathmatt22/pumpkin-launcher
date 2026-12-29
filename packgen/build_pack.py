@@ -316,6 +316,7 @@ def build_forge_model():
     with open(model_path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
     textures = {
+        "all": "custom:block/forge_stone",
         "forge_stone": "custom:block/forge_stone",
         "forge_iron": "custom:block/forge_iron",
         "forge_coal": "custom:block/forge_coal",
@@ -330,7 +331,7 @@ def build_forge_model():
             faces[face] = {"texture": f"#{tex}", "uv": [0, 0, 16, 16]}
         elements.append({"from": part["from"], "to": part["to"], "faces": faces})
     return {
-        "parent": "minecraft:block/block",
+        "parent": "minecraft:block/cube_all",
         "textures": textures,
         "elements": elements,
     }
@@ -827,7 +828,17 @@ def build_pack(cfg, out_path):
         if base == "furnace":
             state.setdefault("facing", "north")
             state.setdefault("lit", "false")
-        custom_states.setdefault(base, {})[state_key(state)] = block_id
+        if block.get("model") == "forge":
+            # Modele forge : face avant = sud ; rotations pour les 4 orientations.
+            for facing, yrot in (("south", 0), ("west", 90), ("north", 180), ("east", 270)):
+                custom_states.setdefault(base, {})[state_key({"facing": facing})] = {
+                    "model": f"custom:block/{block_id}",
+                    "y": yrot,
+                }
+        else:
+            custom_states.setdefault(base, {})[state_key(state)] = {
+                "model": f"custom:block/{block_id}"
+            }
 
     for base, states in custom_states.items():
         variants = {}
@@ -840,11 +851,11 @@ def build_pack(cfg, out_path):
             for combo in combos:
                 key = state_key(combo)
                 if key in states:
-                    variants[key] = {"model": f"custom:block/{states[key]}"}
+                    variants[key] = states[key]
                 else:
                     variants[key] = vanilla_variant(base, combo)
         else:
-            variants[""] = {"model": f"custom:block/{next(iter(states.values()))}"}
+            variants[""] = next(iter(states.values()))
         write_json(
             os.path.join(work, "assets", "minecraft", "blockstates", base + ".json"),
             {"variants": variants},
