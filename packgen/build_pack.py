@@ -173,57 +173,97 @@ def draw_ore(rgb):
 
 
 def draw_pickaxe(rgb):
+    """Pioche style vanilla (manche en bois, tete diamant/forge)."""
     px = blank()
-    steel = (170, 176, 188)
-    light = (222, 228, 238)
-    dark = (82, 88, 100)
-    wood = (126, 78, 40)
-    wood_dark = (82, 48, 24)
-    for i in range(1, 12):
-        x, y = i, 15 - i
+    base = rgb
+    light = shade(rgb, 1.38)
+    dark = shade(rgb, 0.66)
+    outline = shade(rgb, 0.36)
+    wood = (126, 86, 46)
+    wood_light = (164, 116, 66)
+    wood_dark = (78, 50, 26)
+    # Manche en diagonale (2 px de large)
+    for i in range(0, 11):
+        x = 1 + i
+        y = 14 - i
         if 0 <= x < 16 and 0 <= y < 16:
             px[y][x] = wood + (255,)
-        if x - 1 >= 0:
-            px[y][x - 1] = wood_dark + (255,)
-    head = [(6, 2), (7, 1), (8, 1), (9, 2), (10, 2), (11, 3), (12, 4), (13, 5), (14, 6), (14, 7), (15, 8)]
+            if x + 1 < 16:
+                px[y][x + 1] = wood_light + (255,)
+            if x + 2 < 16:
+                px[y][x + 2] = wood_dark + (255,)
+    # Tete de pioche incurvee
+    head = [
+        (4, 5), (4, 4), (5, 3), (5, 2), (6, 2), (7, 1), (8, 1), (9, 1),
+        (10, 2), (11, 2), (12, 3), (12, 4), (13, 4), (14, 5), (14, 6),
+        (15, 6), (15, 7),
+    ]
     for x, y in head:
-        if 0 <= x < 16 and 0 <= y < 16:
-            px[y][x] = steel + (255,)
-        if y - 1 >= 0 and 0 <= x < 16:
+        px[y][x] = base + (255,)
+    for x, y in head:
+        if y - 1 >= 0 and px[y - 1][x][3] == 0:
             px[y - 1][x] = light + (255,)
-        if y + 1 < 16 and 0 <= x < 16:
+        if y + 1 < 16 and px[y + 1][x][3] == 0:
             px[y + 1][x] = dark + (255,)
-    for x, y in ((11, 2), (12, 3), (13, 4)):
-        px[y][x] = rgb + (255,)
+        if x - 1 >= 0 and px[y][x - 1][3] == 0 and px[y][x][3] == 255:
+            px[y][x - 1] = outline + (255,)
+    # Refletclair sur la tete
+    for x, y in ((6, 2), (7, 2), (8, 2), (9, 3)):
+        if px[y][x][3] == 255:
+            px[y][x] = light + (255,)
     return px
 
 
 def draw_chestplate(rgb):
+    """Plastron style vanilla (armure diamant/forge)."""
     px = blank()
-    steel = (150, 156, 168)
-    light = (214, 220, 232)
-    dark = (76, 82, 94)
-    for y in range(3, 12):
-        for x in range(3, 13):
-            if y == 3 and x in (5, 6, 7, 8, 9, 10):
+    base = rgb
+    light = shade(rgb, 1.36)
+    dark = shade(rgb, 0.68)
+    outline = shade(rgb, 0.36)
+    rows = {
+        2: [(4, 6), (9, 11)],
+        3: [(2, 13)],
+        4: [(1, 14)],
+        5: [(1, 14)],
+        6: [(1, 14)],
+        7: [(2, 13)],
+        8: [(2, 13)],
+        9: [(2, 13)],
+        10: [(3, 12)],
+        11: [(3, 12)],
+        12: [(3, 12)],
+        13: [(4, 11)],
+    }
+
+    def inside(y, x):
+        return 0 <= y < 16 and 0 <= x < 16 and any(a <= x <= b for a, b in rows.get(y, []))
+
+    for y in range(2, 14):
+        for x in range(1, 15):
+            if not inside(y, x):
                 continue
-            dist_edge = min(x - 3, 12 - x, y - 3, 11 - y)
-            if dist_edge == 0:
-                px[y][x] = dark + (255,)
-            elif dist_edge == 1:
-                px[y][x] = light + (255,)
+            edge = not (inside(y - 1, x) and inside(y + 1, x) and inside(y, x - 1) and inside(y, x + 1))
+            if edge:
+                c = outline
+            elif y <= 4 and x <= 9:
+                c = light
+            elif y >= 10 and x >= 6:
+                c = dark
             else:
-                px[y][x] = steel + (255,)
+                c = base
+            px[y][x] = c + (255,)
+    # Col et plaque centrale
+    for x in range(6, 10):
+        px[3][x] = outline + (255,)
+    for x in range(4, 12):
+        px[8][x] = light + (255,)
+        px[9][x] = dark + (255,)
     for y in range(4, 8):
-        for x in range(4, 12):
-            if (x + y) % 5 == 0:
-                px[y][x] = dark + (255,)
-    for x in range(5, 11):
-        px[7][x] = rgb + (255,)
-        px[8][x] = shade(rgb, 0.75) + (255,)
-    for y in (4, 5, 6):
-        px[y][7] = rgb + (255,)
-        px[y][8] = rgb + (255,)
+        px[y][7] = light + (255,)
+        px[y][8] = dark + (255,)
+    for x in range(4, 7):
+        px[5][x] = shade(rgb, 1.7) + (255,)
     return px
 
 
@@ -783,6 +823,23 @@ def build_pack(cfg, out_path):
                 "textures": {"layer0": f"custom:item/{item_id}"},
             },
         )
+        if item_id == "forge_pickaxe":
+            active_id = "forge_pickaxe_3x3"
+            write_png(
+                os.path.join(custom, "textures", "item", active_id + ".png"),
+                draw_pickaxe((255, 122, 47)),
+            )
+            write_json(
+                os.path.join(custom, "items", active_id + ".json"),
+                {"model": {"type": "minecraft:model", "model": f"custom:item/{active_id}"}},
+            )
+            write_json(
+                os.path.join(custom, "models", "item", active_id + ".json"),
+                {
+                    "parent": "minecraft:item/handheld",
+                    "textures": {"layer0": f"custom:item/{active_id}"},
+                },
+            )
 
     # ---- blocs customs (etats d'un bloc de base, ex: stonecutter)
     # base -> { "cle=val,cle2=val2" -> id du bloc custom }
