@@ -1205,7 +1205,7 @@ fn equipped_amulets(player: &Player) -> [bool; 4] {
 /// Menu custom des amulettes : inventaire vide ou le joueur depose ses amulettes forgees.
 async fn open_amulet_menu(player: &Player) {
     let gui = Gui::new(
-        Screen::Generic9x3,
+        Screen::ShulkerBox,
         TextComponent::from_legacy_string("§dAmulettes - Depose tes amulettes forgees"),
     );
     gui.set_allow_grab_items(true).await;
@@ -2211,7 +2211,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.8".into(),
+            version: "1.0.9".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
