@@ -32,6 +32,7 @@ use pumpkin_plugin_api::{
         player::{JavaResourcePack, Player},
         uuid::Uuid,
         server::{CustomBiomeConfig, Dimension},
+        status_effect::{StatusEffectInstance, StatusEffectType},
         world::{
             BlockDirection, BlockFlags, BlockPos, GeneratorPhases, PhaseMode, World,
             get_all_blocks, get_block_by_name, resolve_block_state,
@@ -322,6 +323,14 @@ const MM_CAT_UNKNOWN: u8 = 13;
 
 static MINIMAP_DISABLED: LazyLock<Mutex<HashSet<(u64, u64)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Joueurs ayant active le mode 3x3 de la pioche de forge.
+static PICKAXE_3X3: LazyLock<Mutex<HashSet<(u64, u64)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Garde pour eviter la recursion quand la pioche casse les blocs voisins.
+static BREAK_3X3_BUSY: LazyLock<Mutex<HashSet<(u64, u64)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+const FORGE_PICKAXE_MODEL: &str = "custom:forge_pickaxe";
+const FORGE_CHESTPLATE_MODEL: &str = "custom:forge_chestplate";
 /// Joueurs dont la boss bar mini-map est deja affichee.
 static MINIMAP_ACTIVE: LazyLock<Mutex<HashSet<(u64, u64)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -740,6 +749,38 @@ impl CommandHandler for MinimapCmd {
     }
 }
 
+/// Applique Resistance tant que le plastron de forge est porte.
+async fn apply_forge_chestplate(player: &Player) {
+    let inventory = player.get_inventory();
+    let worn = match inventory.get_chestplate() {
+        Some(stack) => stack
+            .get_item_model()
+            .await
+            .map(|m| m.to_string())
+            .as_deref()
+            == Some(FORGE_CHESTPLATE_MODEL),
+        None => false,
+    };
+    if !worn {
+        return;
+    }
+    if let Some(current) = player.get_effect(StatusEffectType::Resistance) {
+        if current.amplifier > 0 || current.duration > 45 {
+            return;
+        }
+    }
+    player
+        .add_effect(StatusEffectInstance {
+            effect_type: StatusEffectType::Resistance,
+            duration: 60,
+            amplifier: 0,
+            ambient: false,
+            show_particles: false,
+            show_icon: true,
+        })
+        .await;
+}
+
 /// Met a jour la mini-map de tous les joueurs toutes les 10 ticks (0,5 s).
 struct OnServerTick;
 
@@ -753,6 +794,7 @@ impl EventHandler<ServerTickStartEvent> for OnServerTick {
         }
         let disabled = MINIMAP_DISABLED.lock().unwrap().clone();
         for player in server.get_all_players() {
+            apply_forge_chestplate(&player).await;
             if disabled.contains(&player_key(&player)) || player.as_java().is_none() {
                 continue;
             }
@@ -895,7 +937,7 @@ impl CommandHandler for OpenMenu {
     }
 }
 
-static MENUS: LazyLock<Mutex<HashMap<(u64, u64), Vec<String>>>> =
+static MENUS: LazyLock<Mutex<HashMap<(u64, u64), HashMap<u32, String>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn player_key(player: &Player) -> (u64, u64) {
@@ -913,17 +955,35 @@ async fn open_menu(player: &Player) {
     let gui = Gui::new(Screen::Generic9x6, TextComponent::text("Items custom"));
     gui.set_allow_grab_items(false).await;
     gui.set_allow_put_items(false).await;
+    let mut slots: HashMap<u32, String> = HashMap::new();
     for (slot, id) in ids.iter().enumerate().take(54) {
         if let Some(stack) = build_by_id(id).await {
             gui.set_item(slot as u32, stack).await;
+            slots.insert(slot as u32, id.clone());
         }
     }
-    MENUS
-        .lock()
-        .unwrap()
-        .insert(player_key(player), ids.into_iter().take(54).collect());
+    MENUS.lock().unwrap().insert(player_key(player), slots);
     player.open_gui(gui).await;
     tracing::info!("Menu custom ouvert pour {}", player.get_name());
+}
+
+/// Menu de la forge : choisir la pioche ou le plastron a forger.
+async fn open_forge_menu(player: &Player) {
+    let gui = Gui::new(Screen::Generic9x3, TextComponent::from_legacy_string("§6Forge"));
+    gui.set_allow_grab_items(false).await;
+    gui.set_allow_put_items(false).await;
+    let mut slots: HashMap<u32, String> = HashMap::new();
+    if let Some(stack) = build_by_id("forge_pickaxe").await {
+        gui.set_item(11, stack).await;
+        slots.insert(11, "forge_pickaxe".to_string());
+    }
+    if let Some(stack) = build_by_id("forge_chestplate").await {
+        gui.set_item(15, stack).await;
+        slots.insert(15, "forge_chestplate".to_string());
+    }
+    MENUS.lock().unwrap().insert(player_key(player), slots);
+    player.open_gui(gui).await;
+    tracing::info!("Menu forge ouvert pour {}", player.get_name());
 }
 
 /// `/custom give <item>` : se donne l'item a soi-meme.
@@ -1066,13 +1126,13 @@ impl EventHandler<InventoryClickEvent> for OnInventoryClick {
         let key = player_key(&ev.player);
         let entry = {
             let menus = MENUS.lock().unwrap();
-            let Some(ids) = menus.get(&key) else {
+            let Some(slots) = menus.get(&key) else {
                 return;
             };
             if ev.slot < 0 {
                 None
             } else {
-                ids.get(ev.slot as usize).cloned()
+                slots.get(&(ev.slot as u32)).cloned()
             }
         };
         let _ = event.update(|e| e.cancelled = true);
@@ -1150,6 +1210,50 @@ impl EventHandler<BlockBreakEvent> for OnBlockBreak {
         let Ok(ev) = event.get() else {
             return;
         };
+        // Pioche de forge : mode 3x3 (plan horizontal autour du bloc casse).
+        if let Some(player) = ev.player.as_ref() {
+            let key = player_key(player);
+            let busy = BREAK_3X3_BUSY.lock().unwrap().contains(&key);
+            if !busy {
+                let active = PICKAXE_3X3.lock().unwrap().contains(&key);
+                let holding = match player.get_inventory().get_main_hand() {
+                    Some(stack) => stack
+                        .get_item_model()
+                        .await
+                        .map(|m| m.to_string())
+                        .as_deref()
+                        == Some(FORGE_PICKAXE_MODEL),
+                    None => false,
+                };
+                if active && holding {
+                    BREAK_3X3_BUSY.lock().unwrap().insert(key);
+                    let center = ev.block_pos;
+                    for dx in -1..=1 {
+                        for dz in -1..=1 {
+                            if dx == 0 && dz == 0 {
+                                continue;
+                            }
+                            let np = BlockPos {
+                                x: center.x + dx,
+                                y: center.y,
+                                z: center.z + dz,
+                            };
+                            let state = ev.target_world.get_block_state(np);
+                            let name = state
+                                .block_name
+                                .rsplit(':')
+                                .next()
+                                .unwrap_or(&state.block_name);
+                            if matches!(name, "air" | "cave_air" | "void_air" | "bedrock" | "barrier" | "command_block" | "chain_command_block" | "repeating_command_block") {
+                                continue;
+                            }
+                            let _ = player.break_block(np).await;
+                        }
+                    }
+                    BREAK_3X3_BUSY.lock().unwrap().remove(&key);
+                }
+            }
+        }
         let Some(block) = custom_block_at(&ev.target_world, ev.block_pos) else {
             return;
         };
@@ -1209,7 +1313,44 @@ impl EventHandler<PlayerInteractEvent> for OnInteract {
         };
         let player = ev.player;
         let world = player.get_world();
-        if custom_block_at(&world, clicked).is_none() {
+        let clicked_custom = custom_block_at(&world, clicked);
+        // Bloc de forge : clic droit = menu de forge.
+        if clicked_custom.as_ref().is_some_and(|b| b.id == "forge") {
+            let _ = event.update(|e| e.cancelled = true);
+            open_forge_menu(&player).await;
+            return;
+        }
+        // Pioche de forge : clic droit sur un bloc = bascule du mode 3x3.
+        let main_model = match player.get_inventory().get_main_hand() {
+            Some(stack) => stack.get_item_model().await.map(|m| m.to_string()),
+            None => None,
+        };
+        if main_model.as_deref() == Some(FORGE_PICKAXE_MODEL) {
+            let _ = event.update(|e| e.cancelled = true);
+            let key = player_key(&player);
+            let enabled = {
+                let mut active = PICKAXE_3X3.lock().unwrap();
+                if active.remove(&key) {
+                    false
+                } else {
+                    active.insert(key);
+                    true
+                }
+            };
+            if enabled {
+                player.send_system_message(
+                    TextComponent::from_legacy_string("§6Pioche de forge : §amode 3x3 ACTIVÉ"),
+                    true,
+                );
+            } else {
+                player.send_system_message(
+                    TextComponent::from_legacy_string("§6Pioche de forge : §7mode 3x3 désactivé"),
+                    true,
+                );
+            }
+            return;
+        }
+        if clicked_custom.is_none() {
             return;
         }
         // Toujours annuler : le bloc custom ne doit pas ouvrir d'interface.
@@ -1655,7 +1796,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "0.9.9".into(),
+            version: "1.0.0".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
