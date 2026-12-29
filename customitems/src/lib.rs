@@ -28,6 +28,7 @@ use pumpkin_plugin_api::{
         common::GameMode,
         event::InteractAction,
         gui::Gui,
+        inventory::Inventory,
         permission::{Permission, PermissionDefault, PermissionLevel},
         player::{JavaResourcePack, Player},
         uuid::Uuid,
@@ -344,6 +345,12 @@ static EQUIPPED_AMULETS: LazyLock<Mutex<HashMap<(u64, u64), [bool; 4]>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Joueurs dont le menu amulettes doit s'ouvrir au prochain tick.
 static PENDING_AMULET_MENU: LazyLock<Mutex<HashSet<(u64, u64)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Inventaire des menus amulettes ouverts (pour recuperer les items a la fermeture).
+static AMULET_GUI_INV: LazyLock<Mutex<HashMap<(u64, u64), Inventory>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Joueurs ayant le menu amulettes (inventaire libre) ouvert.
+static AMULET_GUI_OPEN: LazyLock<Mutex<HashSet<(u64, u64)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 /// Garde pour eviter la recursion quand la pioche casse les blocs voisins.
 static BREAK_3X3_BUSY: LazyLock<Mutex<HashSet<(u64, u64)>>> =
@@ -827,7 +834,6 @@ async fn refresh_passive_effect(player: &Player, effect: StatusEffectType) {
 
 /// Applique les effets des amulettes presentes dans l'inventaire.
 async fn apply_amulet_effects(player: &Player) {
-    let owned = owned_amulet_flags(player).await;
     let equipped = equipped_amulets(player);
     let effects = [
         StatusEffectType::Regeneration,
@@ -836,7 +842,7 @@ async fn apply_amulet_effects(player: &Player) {
         StatusEffectType::Haste,
     ];
     for (idx, effect) in effects.into_iter().enumerate() {
-        if owned[idx] && equipped[idx] {
+        if equipped[idx] {
             refresh_passive_effect(player, effect).await;
         }
     }
@@ -1185,7 +1191,7 @@ async fn open_forge_menu(player: &Player) {
     tracing::info!("Menu forge ouvert pour {}", player.get_name());
 }
 
-/// Etat des amulettes equipees pour un joueur.
+/// Etat des amulettes actives pour un joueur.
 fn equipped_amulets(player: &Player) -> [bool; 4] {
     EQUIPPED_AMULETS
         .lock()
@@ -1195,77 +1201,19 @@ fn equipped_amulets(player: &Player) -> [bool; 4] {
         .unwrap_or([false; 4])
 }
 
-fn set_equipped_amulet(player: &Player, idx: usize, value: bool) {
-    let mut map = EQUIPPED_AMULETS.lock().unwrap();
-    let entry = map.entry(player_key(player)).or_insert([false; 4]);
-    if idx < 4 {
-        entry[idx] = value;
-    }
-}
-
-/// Amulettes reellement presentes dans l'inventaire du joueur.
-async fn owned_amulet_flags(player: &Player) -> [bool; 4] {
-    let inventory = player.get_inventory();
-    let mut owned = [false; 4];
-    let mut stacks: Vec<ItemStack> = Vec::new();
-    for slot in inventory.get_storage_contents() {
-        if let Some(stack) = slot {
-            stacks.push(stack);
-        }
-    }
-    if let Some(stack) = inventory.get_off_hand() {
-        stacks.push(stack);
-    }
-    for stack in stacks {
-        if let Some(model) = stack.get_item_model().await.map(|m| m.to_string())
-            && let Some(idx) = amulet_index_for_model(&model)
-        {
-            owned[idx] = true;
-        }
-    }
-    owned
-}
-
-async fn build_amulet_menu_item(id: &str, equipped: bool) -> Option<ItemStack> {
-    let stack = build_by_id(id).await?;
-    if equipped {
-        stack.set_enchantment_glint_override(Some(true)).await;
-    }
-    let mut lore = stack.get_lore().await;
-    lore.push(TextComponent::from_legacy_string(if equipped {
-        "§aEquipee - clic pour retirer"
-    } else {
-        "§7Clic pour equiper"
-    }));
-    stack.set_lore(lore).await;
-    Some(stack)
-}
-
-/// Menu custom des amulettes : clic pour equiper / retirer.
+/// Menu custom des amulettes : inventaire vide ou le joueur depose ses amulettes forgees.
 async fn open_amulet_menu(player: &Player) {
     let gui = Gui::new(
         Screen::Generic9x3,
-        TextComponent::from_legacy_string("§dAmulettes - Equipement"),
+        TextComponent::from_legacy_string("§dAmulettes - Depose tes amulettes forgees"),
     );
-    gui.set_allow_grab_items(false).await;
-    gui.set_allow_put_items(false).await;
-    let equipped = equipped_amulets(player);
-    let mut slots: HashMap<u32, String> = HashMap::new();
-    for (idx, (slot, id)) in [
-        (10u32, "amulet_regen"),
-        (12, "amulet_speed"),
-        (14, "amulet_jump_boost"),
-        (16, "amulet_haste"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if let Some(stack) = build_amulet_menu_item(id, equipped[idx]).await {
-            gui.set_item(slot, stack).await;
-            slots.insert(slot, format!("__equip__{id}"));
-        }
-    }
-    MENUS.lock().unwrap().insert(player_key(player), slots);
+    gui.set_allow_grab_items(true).await;
+    gui.set_allow_put_items(true).await;
+    let inventory = gui.get_inventory().await;
+    let key = player_key(player);
+    AMULET_GUI_INV.lock().unwrap().insert(key, inventory);
+    AMULET_GUI_OPEN.lock().unwrap().insert(key);
+    MENUS.lock().unwrap().insert(key, HashMap::new());
     player.open_gui(gui).await;
     tracing::info!("Menu amulettes ouvert pour {}", player.get_name());
 }
@@ -1408,6 +1356,10 @@ impl EventHandler<InventoryClickEvent> for OnInventoryClick {
             return;
         };
         let key = player_key(&ev.player);
+        // Menu amulettes : inventaire libre, on laisse le joueur deplacer ses items.
+        if AMULET_GUI_OPEN.lock().unwrap().contains(&key) {
+            return;
+        }
         let entry = {
             let menus = MENUS.lock().unwrap();
             let Some(slots) = menus.get(&key) else {
@@ -1422,35 +1374,6 @@ impl EventHandler<InventoryClickEvent> for OnInventoryClick {
         let _ = event.update(|e| e.cancelled = true);
         if let Some(id) = entry {
             if id == "__forge_amulets__" {
-                PENDING_AMULET_MENU.lock().unwrap().insert(player_key(&ev.player));
-            } else if let Some(amulet_id) = id.strip_prefix("__equip__") {
-                let model = format!("custom:{amulet_id}");
-                if let Some(idx) = amulet_index_for_model(&model) {
-                    let current = equipped_amulets(&ev.player);
-                    if current[idx] {
-                        set_equipped_amulet(&ev.player, idx, false);
-                        ev.player.send_system_message(
-                            TextComponent::from_legacy_string("§7Amulette retiree."),
-                            true,
-                        );
-                    } else {
-                        let owned = owned_amulet_flags(&ev.player).await;
-                        if owned[idx] {
-                            set_equipped_amulet(&ev.player, idx, true);
-                            ev.player.send_system_message(
-                                TextComponent::from_legacy_string("§aAmulette equipee."),
-                                true,
-                            );
-                        } else {
-                            ev.player.send_system_message(
-                                TextComponent::from_legacy_string(
-                                    "§cForge d'abord cette amulette dans la forge.",
-                                ),
-                                true,
-                            );
-                        }
-                    }
-                }
                 PENDING_AMULET_MENU.lock().unwrap().insert(player_key(&ev.player));
             } else if let Some(stack) = build_by_id(&id).await {
                 ev.player
@@ -1470,7 +1393,57 @@ impl EventHandler<InventoryCloseEvent> for OnInventoryClose {
         let Ok(ev) = event.get() else {
             return;
         };
-        MENUS.lock().unwrap().remove(&player_key(&ev.player));
+        let key = player_key(&ev.player);
+        let was_amulet_menu = AMULET_GUI_OPEN.lock().unwrap().remove(&key);
+        MENUS.lock().unwrap().remove(&key);
+        if !was_amulet_menu {
+            return;
+        }
+        let inv = AMULET_GUI_INV.lock().unwrap().remove(&key);
+        let Some(inv) = inv else {
+            return;
+        };
+        // Les amulettes deposees dans le menu deviennent les amulettes actives.
+        let mut flags = [false; 4];
+        let mut to_return: Vec<ItemStack> = Vec::new();
+        for slot in inv.get_all_items() {
+            let Some(stack) = slot else {
+                continue;
+            };
+            if let Some(model) = stack.get_item_model().await.map(|m| m.to_string())
+                && let Some(idx) = amulet_index_for_model(&model)
+            {
+                flags[idx] = true;
+            }
+            to_return.push(stack);
+        }
+        EQUIPPED_AMULETS.lock().unwrap().insert(key, flags);
+        inv.clear().await;
+        // Rend tous les items au joueur (aucune perte en fermant le menu).
+        for stack in to_return {
+            ev.player.get_inventory().give_item(stack, true).await;
+        }
+        let names = ["Regeneration", "Vitesse", "Saut", "Celerite"];
+        let actives: Vec<&str> = names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| flags[*i])
+            .map(|(_, n)| *n)
+            .collect();
+        if actives.is_empty() {
+            ev.player.send_system_message(
+                TextComponent::from_legacy_string("§7Aucune amulette active."),
+                true,
+            );
+        } else {
+            ev.player.send_system_message(
+                TextComponent::from_legacy_string(&format!(
+                    "§aAmulettes actives : {}",
+                    actives.join(", ")
+                )),
+                true,
+            );
+        }
     }
 }
 
@@ -2194,7 +2167,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.5".into(),
+            version: "1.0.6".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
