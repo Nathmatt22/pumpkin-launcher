@@ -845,6 +845,44 @@ impl EventHandler<ServerTickStartEvent> for OnServerTick {
     }
 }
 
+fn write_varint(bytes: &mut Vec<u8>, mut value: u32) {
+    loop {
+        let mut b = (value & 0x7f) as u8;
+        value >>= 7;
+        if value != 0 {
+            b |= 0x80;
+        }
+        bytes.push(b);
+        if value == 0 {
+            break;
+        }
+    }
+}
+
+/// Composant minecraft:equippable (slot plastron + asset d'armure custom).
+fn equippable_chestplate_bytes(asset_id: &str) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.push(3); // EquipmentSlot::CHEST
+    b.push(1); // equip_sound present
+    b.push(0); // IdOr::Value (nom de son inline)
+    let sound = b"minecraft:item.armor.equip_diamond";
+    write_varint(&mut b, sound.len() as u32);
+    b.extend_from_slice(sound);
+    b.push(0); // pas de range custom
+    b.push(1); // asset_id present
+    write_varint(&mut b, asset_id.len() as u32);
+    b.extend_from_slice(asset_id.as_bytes());
+    b.push(0); // camera_overlay absent
+    b.push(0); // allowed_entities absent
+    b.push(1); // dispensable
+    b.push(1); // swappable
+    b.push(1); // damage_on_hurt
+    b.push(0); // equip_on_interact
+    b.push(0); // can_be_sheared
+    b.push(0); // shearing_sound absent
+    b
+}
+
 async fn build_item_stack(
     base: &str,
     id: &str,
@@ -856,6 +894,14 @@ async fn build_item_stack(
     stack
         .set_item_model(Some(format!("custom:{id}")))
         .await;
+    if id == "forge_chestplate" {
+        stack
+            .set_component(
+                pumpkin_plugin_api::host::data_components::DataComponent::Equippable,
+                equippable_chestplate_bytes("custom:forge_chestplate"),
+            )
+            .await;
+    }
     stack
         .set_custom_name(Some(TextComponent::from_legacy_string(&format!(
             "Â§f{name}"
@@ -1920,7 +1966,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.2".into(),
+            version: "1.0.3".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
