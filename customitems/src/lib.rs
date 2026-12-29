@@ -790,6 +790,68 @@ async fn refresh_forge_pickaxe_model(player: &Player) {
     }
 }
 
+/// Effet associe a une amulette (index 0..3).
+fn amulet_index_for_model(model: &str) -> Option<usize> {
+    match model {
+        "custom:amulet_regen" => Some(0),
+        "custom:amulet_speed" => Some(1),
+        "custom:amulet_jump_boost" => Some(2),
+        "custom:amulet_haste" => Some(3),
+        _ => None,
+    }
+}
+
+async fn refresh_passive_effect(player: &Player, effect: StatusEffectType) {
+    if let Some(current) = player.get_effect(effect) {
+        if current.amplifier > 0 || current.duration > 45 {
+            return;
+        }
+    }
+    player
+        .add_effect(StatusEffectInstance {
+            effect_type: effect,
+            duration: 60,
+            amplifier: 0,
+            ambient: false,
+            show_particles: false,
+            show_icon: true,
+        })
+        .await;
+}
+
+/// Applique les effets des amulettes presentes dans l'inventaire.
+async fn apply_amulet_effects(player: &Player) {
+    let inventory = player.get_inventory();
+    let mut active = [false; 4];
+    let mut stacks: Vec<ItemStack> = Vec::new();
+    for slot in inventory.get_storage_contents() {
+        if let Some(stack) = slot {
+            stacks.push(stack);
+        }
+    }
+    if let Some(stack) = inventory.get_off_hand() {
+        stacks.push(stack);
+    }
+    for stack in stacks {
+        if let Some(model) = stack.get_item_model().await.map(|m| m.to_string())
+            && let Some(idx) = amulet_index_for_model(&model)
+        {
+            active[idx] = true;
+        }
+    }
+    let effects = [
+        StatusEffectType::Regeneration,
+        StatusEffectType::Speed,
+        StatusEffectType::JumpBoost,
+        StatusEffectType::Haste,
+    ];
+    for (idx, effect) in effects.into_iter().enumerate() {
+        if active[idx] {
+            refresh_passive_effect(player, effect).await;
+        }
+    }
+}
+
 /// Applique Resistance tant que le plastron de forge est porte.
 async fn apply_forge_chestplate(player: &Player) {
     let inventory = player.get_inventory();
@@ -837,6 +899,7 @@ impl EventHandler<ServerTickStartEvent> for OnServerTick {
         for player in server.get_all_players() {
             refresh_forge_pickaxe_model(&player).await;
             apply_forge_chestplate(&player).await;
+            apply_amulet_effects(&player).await;
             if disabled.contains(&player_key(&player)) || player.as_java().is_none() {
                 continue;
             }
@@ -1088,9 +1151,37 @@ async fn open_forge_menu(player: &Player) {
         gui.set_item(15, stack).await;
         slots.insert(15, "forge_chestplate".to_string());
     }
+    let button = ItemStack::of("minecraft:amethyst_shard", 1);
+    button
+        .set_custom_name(Some(TextComponent::from_legacy_string("§dAmulettes")))
+        .await;
+    button
+        .set_lore(vec![TextComponent::from_legacy_string(
+            "§7Ouvre le menu des amulettes",
+        )])
+        .await;
+    gui.set_item(13, button).await;
+    slots.insert(13, "__forge_amulets__".to_string());
     MENUS.lock().unwrap().insert(player_key(player), slots);
     player.open_gui(gui).await;
     tracing::info!("Menu forge ouvert pour {}", player.get_name());
+}
+
+/// Menu des amulettes de forge.
+async fn open_amulet_menu(player: &Player) {
+    let gui = Gui::new(Screen::Generic9x3, TextComponent::from_legacy_string("§dAmulettes"));
+    gui.set_allow_grab_items(false).await;
+    gui.set_allow_put_items(false).await;
+    let mut slots: HashMap<u32, String> = HashMap::new();
+    for (slot, id) in [(10u32, "amulet_regen"), (12, "amulet_speed"), (14, "amulet_jump_boost"), (16, "amulet_haste")] {
+        if let Some(stack) = build_by_id(id).await {
+            gui.set_item(slot, stack).await;
+            slots.insert(slot, id.to_string());
+        }
+    }
+    MENUS.lock().unwrap().insert(player_key(player), slots);
+    player.open_gui(gui).await;
+    tracing::info!("Menu amulettes ouvert pour {}", player.get_name());
 }
 
 /// `/custom give <item>` : se donne l'item a soi-meme.
@@ -1243,13 +1334,15 @@ impl EventHandler<InventoryClickEvent> for OnInventoryClick {
             }
         };
         let _ = event.update(|e| e.cancelled = true);
-        if let Some(id) = entry
-            && let Some(stack) = build_by_id(&id).await
-        {
-            ev.player
-                .get_inventory()
-                .give_item(stack, true)
-                .await;
+        if let Some(id) = entry {
+            if id == "__forge_amulets__" {
+                open_amulet_menu(&ev.player).await;
+            } else if let Some(stack) = build_by_id(&id).await {
+                ev.player
+                    .get_inventory()
+                    .give_item(stack, true)
+                    .await;
+            }
         }
     }
 }
@@ -1966,7 +2059,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.3".into(),
+            version: "1.0.4".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
