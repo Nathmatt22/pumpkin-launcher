@@ -267,6 +267,99 @@ def draw_chestplate(rgb):
     return px
 
 
+def draw_forge_armor_layer1():
+    """Texture d'armure portee 64x32 (humanoid layer 1) : plastron de forge."""
+    px = [[(0, 0, 0, 0) for _ in range(64)] for _ in range(32)]
+    base = (54, 62, 74, 255)
+    base_light = (86, 98, 116, 255)
+    cyan = (74, 237, 217, 255)
+    cyan_light = (166, 250, 240, 255)
+    cyan_dark = (34, 150, 146, 255)
+    dark = (26, 30, 38, 255)
+    hot = (255, 122, 47, 255)
+    hot_light = (255, 196, 88, 255)
+
+    def paint(x0, y0, w, h, kind):
+        for yy in range(h):
+            for xx in range(w):
+                edge = xx == 0 or yy == 0 or xx == w - 1 or yy == h - 1
+                c = base
+                if kind == "top":
+                    c = cyan if 1 <= xx <= w - 2 and 1 <= yy <= h - 2 else dark
+                    if (xx + yy) % 3 == 0 and not edge:
+                        c = cyan_light
+                elif kind == "bottom":
+                    c = base if not edge else dark
+                elif kind in ("front", "back"):
+                    if yy <= 1:
+                        c = cyan_dark if yy == 1 else cyan
+                    elif 2 <= yy <= 8:
+                        if 1 <= xx <= w - 2:
+                            c = cyan if yy >= 3 else cyan_light
+                            if xx in (2, w - 3) and yy in (4, 5, 6):
+                                c = cyan_light
+                            if xx == w // 2 and yy >= 3:
+                                c = cyan_dark
+                            if kind == "front" and 3 <= xx <= 4 and 4 <= yy <= 6:
+                                c = cyan_light
+                        else:
+                            c = base_light if yy < 5 else base
+                    elif yy in (9, 10):
+                        c = hot if yy == 9 else hot_light
+                    else:
+                        c = base
+                    if (xx, yy) in ((1, 2), (w - 2, 2), (1, 8), (w - 2, 8)):
+                        c = hot_light
+                elif kind == "side":
+                    if yy <= 1:
+                        c = cyan
+                    elif yy <= 8:
+                        c = cyan if xx in (1, 2) else base
+                        if yy in (4, 5):
+                            c = base_light
+                    elif yy in (9, 10):
+                        c = hot
+                    else:
+                        c = base
+                elif kind == "arm":
+                    if yy <= 3:
+                        c = cyan
+                        if yy == 1 and xx in (1, 2):
+                            c = cyan_light
+                    elif yy in (4, 5):
+                        c = hot if yy == 4 else hot_light
+                    else:
+                        c = base
+                        if (xx + yy) % 4 == 0:
+                            c = base_light
+                elif kind == "arm_side":
+                    if yy <= 3:
+                        c = cyan
+                    elif yy == 4:
+                        c = hot
+                    else:
+                        c = base
+                if edge:
+                    c = cyan_dark if kind in ("top", "front", "back", "arm") and yy <= 2 else dark
+                px[y0 + yy][x0 + xx] = c
+
+    # Corps (8x12x4), origine UV (16,16)
+    paint(20, 16, 8, 4, "top")
+    paint(28, 16, 8, 4, "bottom")
+    paint(16, 20, 4, 12, "side")
+    paint(20, 20, 8, 12, "front")
+    paint(28, 20, 4, 12, "side")
+    paint(32, 20, 8, 12, "back")
+    # Bras droit (4x12x4), origine UV (40,16) ; le bras gauche est symetrique
+    paint(44, 16, 4, 4, "top")
+    paint(48, 16, 4, 4, "bottom")
+    paint(40, 20, 4, 12, "arm_side")
+    paint(44, 20, 4, 12, "arm")
+    paint(48, 20, 4, 12, "arm_side")
+    paint(52, 20, 4, 12, "arm_side")
+    return px
+
+
 def draw_forge_stone():
     px = blank()
     base = (96, 94, 102)
@@ -783,7 +876,10 @@ def build_pack(cfg, out_path):
     work = os.path.join(os.path.dirname(out_path), "_build")
     shutil.rmtree(work, ignore_errors=True)
     custom = os.path.join(work, "assets", "custom")
-    for sub in ("items", "models/item", "models/block", "textures/item", "textures/block"):
+    for sub in (
+        "items", "models/item", "models/block", "textures/item", "textures/block",
+        "equipment", "textures/entity/equipment/humanoid",
+    ):
         os.makedirs(os.path.join(custom, sub), exist_ok=True)
 
     write_json(
@@ -840,6 +936,16 @@ def build_pack(cfg, out_path):
                     "textures": {"layer0": f"custom:item/{active_id}"},
                 },
             )
+
+    # ---- plastron de forge : asset d'armure porte custom (humanoid layer 1)
+    write_json(
+        os.path.join(custom, "equipment", "forge_chestplate.json"),
+        {"layers": {"humanoid": [{"texture": "custom:forge_chestplate"}]}},
+    )
+    write_png(
+        os.path.join(custom, "textures", "entity", "equipment", "humanoid", "forge_chestplate.png"),
+        draw_forge_armor_layer1(),
+    )
 
     # ---- blocs customs (etats d'un bloc de base, ex: stonecutter)
     # base -> { "cle=val,cle2=val2" -> id du bloc custom }
