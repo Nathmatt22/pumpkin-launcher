@@ -267,6 +267,58 @@ def draw_chestplate(rgb):
     return px
 
 
+def draw_amulet(rgb):
+    """Amulette : chaine doree et pendentif en gemme coloree."""
+    px = blank()
+    gold = (214, 178, 74)
+    gold_light = (250, 224, 130)
+    gold_dark = (128, 96, 34)
+    light = shade(rgb, 1.4)
+    lighter = shade(rgb, 1.75)
+    dark = shade(rgb, 0.65)
+    outline = shade(rgb, 0.35)
+    # Chaine en V
+    for x, y in ((2, 1), (3, 2), (4, 3), (5, 4), (6, 5), (7, 6)):
+        px[y][x] = gold + (255,)
+        if x + 1 < 16:
+            px[y][x + 1] = gold_light + (255,)
+        if y + 1 < 16:
+            px[y + 1][x] = gold_dark + (255,)
+        mx, my = 15 - x, y
+        px[my][mx] = gold + (255,)
+        if mx - 1 >= 0:
+            px[my][mx - 1] = gold_light + (255,)
+    # Pendentif
+    gem = {
+        7: (7, 8),
+        8: (6, 9),
+        9: (6, 9),
+        10: (6, 9),
+        11: (6, 9),
+        12: (7, 8),
+    }
+    for y, (a, b) in gem.items():
+        for x in range(a, b + 1):
+            px[y][x] = rgb + (255,)
+    for y in range(7, 13):
+        for x in range(5, 11):
+            if px[y][x][3] == 0:
+                near = any(
+                    0 <= x + dx < 16 and 0 <= y + dy < 16 and px[y + dy][x + dx][3] != 0 and px[y + dy][x + dx][:3] != gold
+                    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                )
+                if near:
+                    px[y][x] = outline + (255,)
+    px[8][7] = light + (255,)
+    px[9][7] = light + (255,)
+    px[9][8] = lighter + (255,)
+    px[11][8] = dark + (255,)
+    px[12][8] = dark + (255,)
+    px[10][9] = dark + (255,)
+    px[8][8] = lighter + (255,)
+    return px
+
+
 def draw_forge_armor_layer1():
     """Texture d'armure portee 64x32 (humanoid layer 1) : plastron de forge."""
     px = [[(0, 0, 0, 0) for _ in range(64)] for _ in range(32)]
@@ -899,7 +951,9 @@ def build_pack(cfg, out_path):
         base = item.get("base", "minecraft:paper").split(":")[-1]
         rgb = hex_to_rgb(item.get("color"))
         is_tool = any(k in base for k in ("sword", "axe", "pickaxe", "shovel", "hoe"))
-        if "pickaxe" in base:
+        if item_id.startswith("amulet_"):
+            pixels = draw_amulet(rgb)
+        elif "pickaxe" in base:
             pixels = draw_pickaxe(rgb)
         elif "chestplate" in base:
             pixels = draw_chestplate(rgb)
