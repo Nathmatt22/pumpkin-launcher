@@ -2211,7 +2211,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.10".into(),
+            version: "1.0.11".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
@@ -2274,6 +2274,33 @@ impl Plugin for CustomItems {
         context
             .register_command(custom, "customitems:command".to_string())
             .await;
+
+        let player_permission = Permission {
+            node: "customitems:player".into(),
+            description: "Utiliser les commandes joueur CustomItems".into(),
+            default: PermissionDefault::Allow,
+            children: Vec::new(),
+        };
+        let _ = context.register_permission(&player_permission);
+
+        let root_menu = Command::new(&["menu".to_string()], "Ouvre le menu des items custom")
+            .execute(OpenMenu);
+        let root_amulets =
+            Command::new(&["amulets".to_string()], "Ouvre le menu des amulettes")
+                .execute(AmuletMenuCmd);
+        let root_minimap =
+            Command::new(&["minimap".to_string()], "Affiche ou masque la mini-map")
+                .execute(MinimapCmd);
+        let root_pack = Command::new(&["pack".to_string()], "Recoit le resource pack custom")
+            .execute(PackCmd);
+        let root_volcano =
+            Command::new(&["volcano".to_string()], "Teleporte dans le monde volcanique")
+                .execute(VolcanoCmd);
+        for command in [root_menu, root_amulets, root_minimap, root_pack, root_volcano] {
+            context
+                .register_command(command, "customitems:player".to_string())
+                .await;
+        }
 
         context.register_event_handler::<PlayerJoinEvent, _>(OnJoin, EventPriority::Normal, false);
         context.register_event_handler::<InventoryClickEvent, _>(
