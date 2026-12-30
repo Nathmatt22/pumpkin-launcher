@@ -2265,7 +2265,7 @@ async fn show_menu_dialog(player: &Player, server: &Server, tab: u8) {
         }
     };
     let snbt = format!(
-        "{{type:\"minecraft:multi_action\",title:{{text:\"{title}\",color:\"gold\",bold:true}},body:[{body}],actions:[{tab_buttons},{actions}],can_close_with_escape:true,after_action:\"none\",columns:3,external_title:\"Menu CustomItems\"}}"
+        "{{type:\"minecraft:multi_action\",title:{{text:\"{title}\",color:\"gold\",bold:true}},body:[{body}],actions:[{tab_buttons},{actions}],can_close_with_escape:true,columns:3,external_title:\"Menu CustomItems\"}}"
     );
     let command = format!("/dialog show {} {}", player.get_name(), snbt);
     server
@@ -2426,7 +2426,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.12".into(),
+            version: "1.0.13".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
