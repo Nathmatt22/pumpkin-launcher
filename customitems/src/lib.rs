@@ -792,6 +792,48 @@ impl CommandHandler for MinimapCmd {
     }
 }
 
+fn minimap_enabled_for(player: &Player) -> bool {
+    !MINIMAP_DISABLED.lock().unwrap().contains(&player_key(player))
+}
+
+fn toggle_minimap_for(player: &Player) -> bool {
+    let pkey = player_key(player);
+    let enabled = {
+        let mut disabled = MINIMAP_DISABLED.lock().unwrap();
+        if disabled.remove(&pkey) {
+            true
+        } else {
+            disabled.insert(pkey);
+            false
+        }
+    };
+    if enabled {
+        update_minimap(player);
+    } else {
+        clear_minimap(player);
+    }
+    enabled
+}
+
+fn pickaxe_3x3_enabled_for(player: &Player) -> bool {
+    PICKAXE_3X3.lock().unwrap().contains(&player_key(player))
+}
+
+async fn toggle_pickaxe_3x3_for(player: &Player) -> bool {
+    let key = player_key(player);
+    let enabled = {
+        let mut active = PICKAXE_3X3.lock().unwrap();
+        if active.remove(&key) {
+            false
+        } else {
+            active.insert(key);
+            true
+        }
+    };
+    refresh_forge_pickaxe_model(player).await;
+    enabled
+}
+
 /// Met a jour le modele de la pioche de forge selon le mode 3x3.
 async fn refresh_forge_pickaxe_model(player: &Player) {
     let Some(stack) = player.get_inventory().get_main_hand() else {
@@ -2142,14 +2184,187 @@ impl EventHandler<PacketReceivedEvent> for OnPacketReceived {
     }
 }
 
+/// Construit un bouton de Dialog au format SNBT.
+fn menu_button(label: &str, color: &str, bold: bool, id: &str, tooltip: Option<&str>) -> String {
+    let bold_part = if bold { ",bold:true" } else { "" };
+    let tooltip_part = match tooltip {
+        Some(t) => format!(",tooltip:{{text:\"{t}\",color:\"gray\"}}"),
+        None => String::new(),
+    };
+    format!(
+        "{{label:{{text:\"{label}\",color:\"{color}\"{bold_part}}}{tooltip_part},action:{{type:\"minecraft:custom\",id:\"{id}\"}}}}"
+    )
+}
+
+/// Envoie le Dialog Ore UI `/menu` a l'onglet demande (0 accueil, 1 parametres, 2 amulettes).
+async fn show_menu_dialog(player: &Player, server: &Server, tab: u8) {
+    if player.as_java().is_none() {
+        player.send_system_message(
+            TextComponent::from_legacy_string(
+                "§cLe menu Ore UI est disponible uniquement en Java Edition.",
+            ),
+            false,
+        );
+        return;
+    }
+    let tab_buttons = format!(
+        "{},{},{}",
+        menu_button("Accueil", if tab == 0 { "gold" } else { "gray" }, tab == 0, "customitems:menu_tab_home", None),
+        menu_button("Parametres", if tab == 1 { "gold" } else { "gray" }, tab == 1, "customitems:menu_tab_settings", None),
+        menu_button("Amulettes", if tab == 2 { "gold" } else { "gray" }, tab == 2, "customitems:menu_tab_amulets", None),
+    );
+    let (title, body, actions) = match tab {
+        1 => {
+            let minimap = if minimap_enabled_for(player) { "Activee" } else { "Desactivee" };
+            let pickaxe = if pickaxe_3x3_enabled_for(player) { "Active" } else { "Desactive" };
+            let body = format!(
+                "{{type:\"minecraft:plain_message\",contents:{{text:\"Active ou desactive les options de jeu.\",color:\"gray\"}}}}"
+            );
+            let actions = format!(
+                "{},{},{}",
+                menu_button(&format!("Mini-map : {minimap}"), if minimap == "Activee" { "green" } else { "red" }, true, "customitems:menu_toggle_minimap", Some("Clique pour activer ou desactiver la mini-map")),
+                menu_button(&format!("Pioche 3x3 : {pickaxe}"), if pickaxe == "Active" { "green" } else { "red" }, true, "customitems:menu_toggle_pickaxe", Some("Clique pour activer ou desactiver le mode 3x3 de la pioche de forge")),
+                menu_button("Recevoir le resource pack", "aqua", false, "customitems:menu_pack", None),
+            );
+            ("Menu CustomItems - Parametres", body, actions)
+        }
+        2 => {
+            let flags = equipped_amulets(player);
+            let names = ["Regeneration", "Vitesse", "Saut", "Celerite"];
+            let actives: Vec<&str> = names
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| flags[*i])
+                .map(|(_, n)| *n)
+                .collect();
+            let active_text = if actives.is_empty() {
+                "Aucune amulette active.".to_string()
+            } else {
+                format!("Amulettes actives : {}.", actives.join(", "))
+            };
+            let body = format!(
+                "{{type:\"minecraft:plain_message\",contents:{{text:\"Depose tes amulettes forgees dans le menu pour activer leurs effets.\\n{active_text}\",color:\"light_purple\"}}}}"
+            );
+            let actions = format!(
+                "{}",
+                menu_button("Ouvrir le menu des amulettes", "light_purple", true, "customitems:menu_open_amulets", Some("Forge et depose tes amulettes"))
+            );
+            ("Menu CustomItems - Amulettes", body, actions)
+        }
+        _ => {
+            let body = String::from(
+                "{type:\"minecraft:plain_message\",contents:{text:\"Bienvenue sur le serveur.\\nChoisis un onglet ou une action ci-dessous.\",color:\"gray\"}}",
+            );
+            let actions = format!(
+                "{},{},{}",
+                menu_button("Ouvrir le menu Amulettes", "light_purple", true, "customitems:menu_open_amulets", Some("Ouvre le menu des amulettes")),
+                menu_button("Monde volcan", "red", true, "customitems:menu_volcano", Some("Teleporte dans le biome volcanique")),
+                menu_button("Recevoir le resource pack", "aqua", false, "customitems:menu_pack", None),
+            );
+            ("Menu CustomItems - Accueil", body, actions)
+        }
+    };
+    let snbt = format!(
+        "{{type:\"minecraft:multi_action\",title:{{text:\"{title}\",color:\"gold\",bold:true}},body:[{body}],actions:[{tab_buttons},{actions}],can_close_with_escape:true,after_action:\"none\",columns:3,external_title:\"Menu CustomItems\"}}"
+    );
+    let command = format!("/dialog show {} {}", player.get_name(), snbt);
+    server
+        .execute_command(command, pumpkin_plugin_api::host::server::CommandSender::Console)
+        .await;
+}
+
+/// `/menu` : ouvre le menu Ore UI avec onglets.
+struct MenuHubCmd;
+
+impl CommandHandler for MenuHubCmd {
+    async fn handle(
+        &self,
+        sender: CommandSender,
+        server: Server,
+        _args: ConsumedArgs,
+    ) -> std::result::Result<i32, CommandError> {
+        let Some(player) = sender.as_player() else {
+            return Err(CommandError::CommandFailed(TextComponent::text(
+                "Commande joueur uniquement.",
+            )));
+        };
+        show_menu_dialog(&player, &server, 0).await;
+        Ok(1)
+    }
+}
+
 /// Clic sur un bouton custom du Dialog.
 struct OnDialogClick;
 
 impl EventHandler<DialogClickActionEvent> for OnDialogClick {
-    async fn handle(&self, _server: Server, event: EventRef<'_, DialogClickActionEvent>) {
+    async fn handle(&self, server: Server, event: EventRef<'_, DialogClickActionEvent>) {
         let Ok(ev) = event.get() else {
             return;
         };
+        match ev.id.as_str() {
+            "customitems:menu_tab_home" => {
+                show_menu_dialog(&ev.player, &server, 0).await;
+                return;
+            }
+            "customitems:menu_tab_settings" => {
+                show_menu_dialog(&ev.player, &server, 1).await;
+                return;
+            }
+            "customitems:menu_tab_amulets" => {
+                show_menu_dialog(&ev.player, &server, 2).await;
+                return;
+            }
+            "customitems:menu_toggle_minimap" => {
+                let enabled = toggle_minimap_for(&ev.player);
+                ev.player.send_system_message(
+                    TextComponent::from_legacy_string(if enabled {
+                        "§aMini-map activee."
+                    } else {
+                        "§7Mini-map desactivee."
+                    }),
+                    true,
+                );
+                show_menu_dialog(&ev.player, &server, 1).await;
+                return;
+            }
+            "customitems:menu_toggle_pickaxe" => {
+                let enabled = toggle_pickaxe_3x3_for(&ev.player).await;
+                ev.player.send_system_message(
+                    TextComponent::from_legacy_string(if enabled {
+                        "§6Pioche de forge : §amode 3x3 active"
+                    } else {
+                        "§6Pioche de forge : §7mode 3x3 desactive"
+                    }),
+                    true,
+                );
+                show_menu_dialog(&ev.player, &server, 1).await;
+                return;
+            }
+            "customitems:menu_open_amulets" => {
+                open_amulet_menu(&ev.player).await;
+                return;
+            }
+            "customitems:menu_pack" => {
+                send_pack(&ev.player).await;
+                show_menu_dialog(&ev.player, &server, 0).await;
+                return;
+            }
+            "customitems:menu_volcano" => {
+                if let Some(world) = ensure_volcano_world(&server).await {
+                    let seed = current_config().volcano.seed;
+                    let pos = volcano_spawn(seed);
+                    ev.player.teleport(pos, None, None, world).await;
+                    ev.player.send_system_message(
+                        TextComponent::from_legacy_string(
+                            "§aBienvenue dans le biome volcanique !",
+                        ),
+                        false,
+                    );
+                }
+                return;
+            }
+            _ => {}
+        }
         let item = match ev.id.as_str() {
             "customitems:give_ruby" => "ruby",
             "customitems:give_sapphire" => "sapphire_gem",
@@ -2211,7 +2426,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.11".into(),
+            version: "1.0.12".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
@@ -2283,8 +2498,8 @@ impl Plugin for CustomItems {
         };
         let _ = context.register_permission(&player_permission);
 
-        let root_menu = Command::new(&["menu".to_string()], "Ouvre le menu des items custom")
-            .execute(OpenMenu);
+        let root_menu = Command::new(&["menu".to_string()], "Ouvre le menu Ore UI avec onglets")
+            .execute(MenuHubCmd);
         let root_amulets =
             Command::new(&["amulets".to_string()], "Ouvre le menu des amulettes")
                 .execute(AmuletMenuCmd);
