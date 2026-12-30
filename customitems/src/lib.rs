@@ -991,13 +991,13 @@ async fn build_item_stack(
     }
     stack
         .set_custom_name(Some(TextComponent::from_legacy_string(&format!(
-            "Â§f{name}"
+            "§f{name}"
         ))))
         .await;
     if !lore.is_empty() {
         let lines = lore
             .iter()
-            .map(|line| TextComponent::from_legacy_string(&format!("Â§7{line}")))
+            .map(|line| TextComponent::from_legacy_string(&format!("§7{line}")))
             .collect();
         stack.set_lore(lines).await;
     }
@@ -2211,7 +2211,7 @@ impl Plugin for CustomItems {
     fn metadata(&self) -> PluginMetadata {
         PluginMetadata {
             name: "customitems".into(),
-            version: "1.0.9".into(),
+            version: "1.0.10".into(),
             authors: vec!["Nathmatt22".into()],
             description: "Items et blocs customs facon CraftEngine: config, resource pack, /custom".into(),
             dependencies: Vec::new(),
